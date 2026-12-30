@@ -4,7 +4,24 @@
 
 
 
-local genv=(type(getgenv)=="function" and getgenv()) or _G
+-- Some Delta builds expose getgenv as a function before its environment is
+-- ready.  Calling it unguarded aborts the whole chunk before the UI can load.
+-- Resolve it once, fall back to _G, and publish a safe getter only when the
+-- executor did not return a usable table.
+local genv=_G
+local azGetgenvOk,azGetgenvValue=pcall(function()
+    if type(getgenv)=="function" then
+        return getgenv()
+    end
+    return nil
+end)
+if azGetgenvOk and type(azGetgenvValue)=="table" then
+    genv=azGetgenvValue
+end
+if not (azGetgenvOk and type(azGetgenvValue)=="table") then
+    local azFallbackGetgenv=function() return genv end
+    pcall(function() getgenv=azFallbackGetgenv end)
+end
 -- RealKid initializes executor compatibility before constructing its UI.  Do
 -- the same here so a missing optional executor API cannot abort the bootstrap
 -- or turn a feature callback into an unhandled "nil value" call.
@@ -48,7 +65,7 @@ local function AZEnsureExecutorCompat()
         or (type(fluxus)=="table" and type(fluxus.request)=="function" and fluxus.request)
     if type(request)~="function" and type(reqFn)=="function" then request=reqFn end
 end
-AZEnsureExecutorCompat()
+pcall(AZEnsureExecutorCompat)
 -- Keep the old stable replacement order: capture the previous instance first,
 -- destroy its window/cleanup hook, then publish the new runtime flags. Calling
 -- cleanup before reading __ANDEPZAI_LOADED could erase the marker and leave a
@@ -96,7 +113,7 @@ local WS=game:GetService("Workspace")
 local Lighting=game:GetService("Lighting")
 local HttpService=game:GetService("HttpService")
 local TeleportService=game:GetService("TeleportService")
-local LP=Players.LocalPlayer
+local LP=Players.LocalPlayer or Players.PlayerAdded:Wait()
 local Tween=game:GetService("TweenService")
 local UIFILE="andepzai/ui_v66.json"
 local Config={Accent="Ember",FloatingButton=true,ToggleKey="RightControl",GlassIntensity=82,BackgroundBlur=false,
@@ -94235,4 +94252,13 @@ if not fastAttackOk then
 end
 
 genv.__AZ_LegacyDone=true
-pcall(getgenv().__AZ_ZFlush)
+local azFlushEnv
+pcall(function()
+    if type(getgenv)=="function" then
+        azFlushEnv=getgenv()
+    end
+end)
+local azFlush=type(azFlushEnv)=="table" and azFlushEnv.__AZ_ZFlush
+if type(azFlush)=="function" then
+    pcall(azFlush)
+end
