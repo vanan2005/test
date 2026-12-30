@@ -4,24 +4,30 @@
 
 
 
--- Some Delta builds expose getgenv as a function before its environment is
--- ready.  Calling it unguarded aborts the whole chunk before the UI can load.
--- Resolve it once, fall back to _G, and publish a safe getter only when the
--- executor did not return a usable table.
+-- Bootstrap the shared executor environment once, like the stable legacy
+-- loader.  Keep a local getter for the entire chunk: some Delta builds expose
+-- a temporary/non-callable global getgenv while the script is being injected,
+-- and any later direct getgenv() call would otherwise abort the whole script.
+local azNativeGetgenv=getgenv
 local genv=_G
 local azGetgenvOk,azGetgenvValue=pcall(function()
-    if type(getgenv)=="function" then
-        return getgenv()
+    if type(azNativeGetgenv)=="function" then
+        return azNativeGetgenv()
     end
     return nil
 end)
-if azGetgenvOk and type(azGetgenvValue)=="table" then
-    genv=azGetgenvValue
-end
-if not (azGetgenvOk and type(azGetgenvValue)=="table") then
-    local azFallbackGetgenv=function() return genv end
-    pcall(function() getgenv=azFallbackGetgenv end)
-end
+if azGetgenvOk and type(azGetgenvValue)=="table" then genv=azGetgenvValue end
+local getgenv=function() return genv end
+
+-- The loader can be injected while Roblox is still assembling ReplicatedStorage
+-- and PlayerGui.  Wait only for the game-loaded signal; every service lookup
+-- below still has its own timeout/fallback so a missing optional module cannot
+-- kill the bootstrap.
+pcall(function()
+    if game and type(game.IsLoaded)=="function" and not game:IsLoaded() and game.Loaded then
+        game.Loaded:Wait()
+    end
+end)
 -- RealKid initializes executor compatibility before constructing its UI.  Do
 -- the same here so a missing optional executor API cannot abort the bootstrap
 -- or turn a feature callback into an unhandled "nil value" call.
@@ -4468,7 +4474,13 @@ do
     local STARTUP_FLUSH_AFTER=30
     local LOAD_TIMEOUT=tonumber(genv.__AZ_LoadTimeout) or 45
     local gateOpen=false
-    pcall(function() gui.Enabled=false end)
+    -- Keep a visible launcher even if a late legacy block fails.  The old
+    -- reference hub exposes its UI while optional pages finish loading; hiding
+    -- the whole ScreenGui here made one late error look like a dead script.
+    pcall(function()
+        gui.Enabled=true
+        setWindowVisible(false)
+    end)
     local revealLate,lateQueued
     local function progress()
         built=built+1
@@ -5446,8 +5458,16 @@ function EnsureAllTrueDefaults(b, t)
     end
 end
 end)
-local b = game:GetService("Players").LocalPlayer.PlayerGui:FindFirstChild("Main (minimal)")
-    or (game:GetService("Players").LocalPlayer.PlayerGui:FindFirstChild("Main"))
+-- The old port only used this lookup as an optional hint.  PlayerGui can be
+-- late on mobile, so never let that hint abort the complete chunk.
+local b
+pcall(function()
+    local player=Players.LocalPlayer or LP
+    local playerGui=player and (player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui",5))
+    if playerGui then
+        b=playerGui:FindFirstChild("Main (minimal)") or playerGui:FindFirstChild("Main")
+    end
+end)
 pcall(function()
 getgenv().ExploitReq = (syn and syn.request)
     or (identifyexecutor and identifyexecutor() == "Fluxus" and request)
@@ -5483,7 +5503,17 @@ end)
 pcall(function()
 TableDevilFruit = {}
 end)
-local a, s, X = next, game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("GetFruits", false)
+-- GetFruits is optional during bootstrap.  The previous direct InvokeServer
+-- call could stop the entire loader when CommF_ was not replicated yet.
+local a, s, X = next, {}, nil
+pcall(function()
+    local remotes=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+    local comm=remotes and remotes:FindFirstChild("CommF_")
+    if comm and type(comm.InvokeServer)=="function" then
+        local ok,result=pcall(function() return comm:InvokeServer("GetFruits", false) end)
+        if ok and type(result)=="table" then s=result end
+    end
+end)
 pcall(function()
 for g, g in a, s, X do
     if g.Price >= 1000000 then
@@ -16865,7 +16895,10 @@ end)
             pcall(function() STATE.OpenPage("farming") end)
             pcall(function() Library:SetStatus(nil) end)
             local function show()
-                pcall(function() gui.Enabled=true end)
+                pcall(function()
+                    gui.Enabled=true
+                    setWindowVisible(true)
+                end)
                 pcall(function() genv.AndepzaiIsland.Notify("Andepzai 1.4 ready","ok") end)
             end
             local isl=genv.AndepzaiIsland
