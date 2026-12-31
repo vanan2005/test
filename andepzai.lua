@@ -4,10 +4,9 @@
 
 
 
--- Bootstrap the shared executor environment once, like the stable legacy
--- loader.  Keep a local getter for the entire chunk: some Delta builds expose
--- a temporary/non-callable global getgenv while the script is being injected,
--- and any later direct getgenv() call would otherwise abort the whole script.
+-- Some Delta builds expose a temporary/non-callable getgenv while the chunk is
+-- being injected. Resolve it once and keep a local safe getter for the whole
+-- chunk; a later direct getgenv() must not abort the loader.
 local azNativeGetgenv=getgenv
 local genv=_G
 local azGetgenvOk,azGetgenvValue=pcall(function()
@@ -16,18 +15,10 @@ local azGetgenvOk,azGetgenvValue=pcall(function()
     end
     return nil
 end)
-if azGetgenvOk and type(azGetgenvValue)=="table" then genv=azGetgenvValue end
+if azGetgenvOk and type(azGetgenvValue)=="table" then
+    genv=azGetgenvValue
+end
 local getgenv=function() return genv end
-
--- The loader can be injected while Roblox is still assembling ReplicatedStorage
--- and PlayerGui.  Wait only for the game-loaded signal; every service lookup
--- below still has its own timeout/fallback so a missing optional module cannot
--- kill the bootstrap.
-pcall(function()
-    if game and type(game.IsLoaded)=="function" and not game:IsLoaded() and game.Loaded then
-        game.Loaded:Wait()
-    end
-end)
 -- RealKid initializes executor compatibility before constructing its UI.  Do
 -- the same here so a missing optional executor API cannot abort the bootstrap
 -- or turn a feature callback into an unhandled "nil value" call.
@@ -249,12 +240,14 @@ local function attachBoatSnapshot()
     local modules=rs:FindFirstChild("Modules")
     local net=modules and modules:FindFirstChild("Net")
     local snapshot=net and net:FindFirstChild("UE/BoatSnapshot")
-    if not snapshot then return false end
-    STATE.BoatSnapshot={LastAt=0,Args=nil}
+    if not snapshot or not snapshot:IsA("RemoteEvent") then return false end
+    STATE.BoatSnapshot=STATE.BoatSnapshot or {LastAt=0,Args=nil}
     local ok,connection=pcall(function()
         return snapshot.OnClientEvent:Connect(function(...)
-            STATE.BoatSnapshot.LastAt=os.clock()
-            STATE.BoatSnapshot.Args=table.pack(...)
+            if STATE.BoatSnapshot then
+                STATE.BoatSnapshot.LastAt=os.clock()
+                STATE.BoatSnapshot.Args=table.pack(...)
+            end
         end)
     end)
     if not ok or not connection then return false end
@@ -263,7 +256,9 @@ local function attachBoatSnapshot()
     return true
 end
 task.spawn(function()
-    for _=1,40 do
+    -- Streaming can create this RemoteEvent well after the first ten seconds.
+    -- Keep retrying for one minute without blocking the main loader.
+    for _=1,240 do
         if not STATE.Alive or attachBoatSnapshot() then return end
         task.wait(.25)
     end
@@ -1720,11 +1715,13 @@ STATE.Cleanup=function()
     -- was created by a legacy path and was not yet in the registry snapshot.
     genv.__AZ_AttackGeneration=nil
     genv.__AZ_BringMaxTargets=nil
+    genv.__AZ_BringRadius=nil
     genv.__AZ_BringUntil=0
     for _,key in ipairs({"__NuBfFarm","__NuBfStat","__NuBfRand","__NuBfStore","__NuBfFruitShot","__NuBfComboShot","__NuBfBuso","__NuBfGc","__NuBfSt",
         "__andepzaiFixLagWired","__andepzaiFixLagBlocked","__andepzaiFixLagConnections",
         "__AZ_SetLeviathanMultiSegments","__AZ_SetLeviathanSegmentDamage","__AZ_SetLeviathanAutoHeart",
         "__AZ_SetLeviathanHeartOwner","__AZ_SetLeviathanOwnHeartBoat","__AZ_SetLeviathanAutoAttack",
+        "__AZ_SetBringSettings",
         "__AZ_SetDodgeMobs","__AZ_DodgeMobsPending","__AZ_SetFarmEnabled","__AZ_StartFarmPending",
         "__AZ_QueueReload","__AZ_AutoLoadScript","__AZ_ZFlush","__andepzaiFps","__andepzaiFpsValue","__AZ_LeviHold","__AZ_LowSpec",
         "__AZ_EquipSelectedWeapon","__AZ_WeaponEquipPending","__AZ_SetWeapon","__AZ_WeaponAutomation","__AZ_ManualWeapon","__AZ_RestoreSelectedWeapon",
@@ -4474,9 +4471,8 @@ do
     local STARTUP_FLUSH_AFTER=30
     local LOAD_TIMEOUT=tonumber(genv.__AZ_LoadTimeout) or 45
     local gateOpen=false
-    -- Keep a visible launcher even if a late legacy block fails.  The old
-    -- reference hub exposes its UI while optional pages finish loading; hiding
-    -- the whole ScreenGui here made one late error look like a dead script.
+    -- Keep the launcher visible while optional legacy pages finish. Hiding the
+    -- only ScreenGui made a late optional error look like a dead script.
     pcall(function()
         gui.Enabled=true
         setWindowVisible(false)
@@ -5458,16 +5454,8 @@ function EnsureAllTrueDefaults(b, t)
     end
 end
 end)
--- The old port only used this lookup as an optional hint.  PlayerGui can be
--- late on mobile, so never let that hint abort the complete chunk.
-local b
-pcall(function()
-    local player=Players.LocalPlayer or LP
-    local playerGui=player and (player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui",5))
-    if playerGui then
-        b=playerGui:FindFirstChild("Main (minimal)") or playerGui:FindFirstChild("Main")
-    end
-end)
+local b = game:GetService("Players").LocalPlayer.PlayerGui:FindFirstChild("Main (minimal)")
+    or (game:GetService("Players").LocalPlayer.PlayerGui:FindFirstChild("Main"))
 pcall(function()
 getgenv().ExploitReq = (syn and syn.request)
     or (identifyexecutor and identifyexecutor() == "Fluxus" and request)
@@ -5503,8 +5491,8 @@ end)
 pcall(function()
 TableDevilFruit = {}
 end)
--- GetFruits is optional during bootstrap.  The previous direct InvokeServer
--- call could stop the entire loader when CommF_ was not replicated yet.
+-- GetFruits is optional during bootstrap. CommF_ can replicate late, so a
+-- failed dealer query must not terminate the complete loader.
 local a, s, X = next, {}, nil
 pcall(function()
     local remotes=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
@@ -5534,7 +5522,15 @@ ItemId = require(game.ReplicatedStorage.Economy.ItemId)
 end)
 pcall(function()
 function CheckFruitReal(g)
-    local G, f, K = next, game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("GetFruits", false)
+    local G, f, K = next, {}, nil
+    pcall(function()
+        local remotes=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local comm=remotes and remotes:FindFirstChild("CommF_")
+        if comm and type(comm.InvokeServer)=="function" then
+            local ok,result=pcall(function() return comm:InvokeServer("GetFruits", false) end)
+            if ok and type(result)=="table" then f=result end
+        end
+    end)
     for R, R in G, f, K do
         if R.Name == g then
             return R
@@ -7855,13 +7851,56 @@ local LegacyBringState = setmetatable({}, { __mode = "k" })
 local LegacyBringGhostUntil = setmetatable({}, { __mode = "k" })
 local LegacyBringTarget = nil
 local LegacyBringAnchor = nil
+local LegacyBringNextAt = 0
+
+local function destroyLegacyBringMovers(state)
+    if type(state) ~= "table" then return end
+    for _, key in ipairs({ "Velocity", "Position" }) do
+        local mover = state[key]
+        if mover then pcall(function() mover:Destroy() end) end
+        state[key] = nil
+    end
+end
+
+local function ensureLegacyBringMovers(root, state, target)
+    if not (root and root.Parent and type(state) == "table" and target) then return false end
+    local velocity = state.Velocity
+    if not (velocity and velocity.Parent == root) then
+        destroyLegacyBringMovers(state)
+        velocity = Instance.new("BodyVelocity")
+        velocity.Name = "AZBringVelocity"
+        velocity.MaxForce = Vector3.new(100000, 100000, 100000)
+        velocity.P = 1250
+        velocity.Velocity = Vector3.zero
+        velocity.Parent = root
+        state.Velocity = velocity
+    end
+    local position = state.Position
+    if not (position and position.Parent == root) then
+        position = Instance.new("BodyPosition")
+        position.Name = "AZBringPosition"
+        position.MaxForce = Vector3.new(100000, 100000, 100000)
+        position.P = 1250
+        position.D = 50
+        position.Position = target.Position
+        position.Parent = root
+        state.Position = position
+    else
+        position.Position = target.Position
+    end
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    root.CanCollide = false
+    return true
+end
 
 local function restoreLegacyBring(mob, pivot)
     if mob and mob.Parent and pivot then
         pcall(function()
+            local state = LegacyBringState[mob]
+            destroyLegacyBringMovers(state)
             mob:PivotTo(pivot)
             local root = mob:FindFirstChild("HumanoidRootPart")
-            local state = LegacyBringState[mob]
             if root and state and state.CanCollide ~= nil then root.CanCollide = state.CanCollide end
         end)
     end
@@ -7881,26 +7920,28 @@ function BringMob(Q)
     if not Settings["Bring Mob"] or not Q or not Q.Parent or not IsMobAlive(Q) then
         return
     end
-    if (LegacyBringGhostUntil[Q] or 0) > os.clock() then return end
+    local now = os.clock()
+    if now < LegacyBringNextAt then return end
+    LegacyBringNextAt = now + 0.08
+    if (LegacyBringGhostUntil[Q] or 0) > now then return end
     local targetRoot = Q:FindFirstChild("HumanoidRootPart")
     if not targetRoot then return end
     if LegacyBringTarget ~= Q or not LegacyBringAnchor then
         LegacyBringTarget = Q
-        local spawnPart = DetectPartMobBring(Q.Name, Q, true)
+        local spawnPart = nil
+        pcall(function() spawnPart = DetectPartMobBring(Q.Name, Q, true) end)
         LegacyBringAnchor = spawnPart and spawnPart.CFrame or targetRoot.CFrame
-        local d = game:GetService("Players").LocalPlayer.Data.Race.Value == "Cyborg"
-            and (t.Character:FindFirstChild("RaceTransformed"))
-            and t.Character.RaceTransformed.Value
+        local character = t and t.Character
+        local race = game:GetService("Players").LocalPlayer:FindFirstChild("Data")
+            and game:GetService("Players").LocalPlayer.Data:FindFirstChild("Race")
+        local transformed = character and character:FindFirstChild("RaceTransformed")
+        local d = race and race.Value == "Cyborg" and transformed and transformed.Value
         if d then
-            LegacyBringAnchor = getcenter(Q.Name) or LegacyBringAnchor
+            pcall(function()
+                LegacyBringAnchor = getcenter(Q.Name) or LegacyBringAnchor
+            end)
         end
-        DeleteIgnoredMob()
-    end
-    if DaBringMob then
-        delay(0.1, function()
-            getgenv().DaBringMob = false
-        end)
-        return
+        pcall(DeleteIgnoredMob)
     end
     local mobs = { Q }
     local configuredCount = math.clamp(math.floor(tonumber(Settings["Bring Mob Count"]) or 50), 2, 50)
@@ -7919,7 +7960,9 @@ function BringMob(Q)
     end
     local anchor = LegacyBringAnchor or targetRoot.CFrame
     local bringNow = os.clock()
-    for _, mob in ipairs(workspace.Enemies:GetChildren()) do
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return end
+    for _, mob in ipairs(enemies:GetChildren()) do
         if
             mob ~= Q
             and mob.Name == Q.Name
@@ -7953,31 +7996,51 @@ function BringMob(Q)
                 local state = LegacyBringState[mob]
                 if not state then
                     local ok, pivot = pcall(function() return mob:GetPivot() end)
-                    state = { Pivot = ok and pivot or mobRoot.CFrame, Health = mobHumanoid.Health, CanCollide = mobRoot.CanCollide }
+                    state = {
+                        Pivot = ok and pivot or mobRoot.CFrame,
+                        Health = mobHumanoid.Health,
+                        CanCollide = mobRoot.CanCollide,
+                        LastHealthAt = os.clock(),
+                        HeldAt = os.clock(),
+                    }
                     LegacyBringState[mob] = state
                 end
                 if isnetworkowner2(mobRoot) then
                     local slot = index - 1
-                    local offset = CFrame.new((slot % 10) * 2, math.random(0, 2), math.floor(slot / 10) * 2)
-                    mobRoot.CFrame = LegacyBringAnchor * offset
-                    mobRoot.AssemblyLinearVelocity = Vector3.zero
-                    mobRoot.AssemblyAngularVelocity = Vector3.zero
-                    mobRoot.CanCollide = false
+                    local offset = CFrame.new((slot % 10) * 2, 0, math.floor(slot / 10) * 2)
+                    local target = LegacyBringAnchor * offset
+                    if mobHumanoid.Health ~= state.Health then
+                        state.Health = mobHumanoid.Health
+                        state.LastHealthAt = os.clock()
+                    elseif os.clock() - (state.LastHealthAt or os.clock()) > 4 then
+                        restoreLegacyBring(mob, state.Pivot)
+                        markLegacyBringGhost(mob, state.Pivot)
+                        LegacyBringState[mob] = nil
+                        continue
+                    end
+                    ensureLegacyBringMovers(mobRoot, state, target)
+                    if not state.Snapped and (mobRoot.Position - target.Position).Magnitude > 18 then
+                        state.Snapped = true
+                        mobRoot.CFrame = target
+                    end
                     task.spawn(function()
-                        local healthAtMove = mobHumanoid.Health
                         task.wait(2.2)
                         if mob.Parent and mobHumanoid.Parent and mobHumanoid.Health > 0
-                            and mobHumanoid.Health == healthAtMove then
+                            and mobHumanoid.Health == state.Health
+                            and os.clock() - (state.LastHealthAt or os.clock()) > 2.2 then
                             restoreLegacyBring(mob, state.Pivot)
                             markLegacyBringGhost(mob, state.Pivot)
+                            LegacyBringState[mob] = nil
                         end
                     end)
                 else
                     restoreLegacyBring(mob, state.Pivot)
                     markLegacyBringGhost(mob, state.Pivot)
+                    LegacyBringState[mob] = nil
                 end
                 getgenv().DaBringMob = true
             else
+                destroyLegacyBringMovers(LegacyBringState[mob])
                 LegacyBringState[mob] = nil
             end
         end
@@ -8173,6 +8236,8 @@ SettingFarmMainSection.CreateSlider(
     function(I)
         I = math.clamp(math.floor(tonumber(I) or 50), 2, 50)
         getgenv().__AZ_BringMaxTargets = I
+        local setter = getgenv().__AZ_SetBringSettings
+        if type(setter) == "function" then pcall(setter, "Count", I) end
         SaveSettings("Bring Mob Count", I)
     end
 )
@@ -8181,6 +8246,8 @@ pcall(function()
 SettingFarmMainSection.CreateToggle(
     { Title = "Bring Mob", Desc = nil, Default = Settings["Bring Mob"] ~= false },
     function(I)
+        local setter = getgenv().__AZ_SetBringSettings
+        if type(setter) == "function" then pcall(setter, "Enabled", I == true) end
         SaveSettings("Bring Mob", I)
     end
 )
@@ -9136,12 +9203,17 @@ end)
 local V = 0
 pcall(function()
 function DecectPartRoughSea()
-    local y, P, Y = next, game.workspace._WorldOrigin.Locations:GetChildren()
+    local origin = workspace:FindFirstChild("_WorldOrigin")
+    local locations = origin and origin:FindFirstChild("Locations")
+    local rain = origin and origin:FindFirstChild("RainEmitterPart")
+    if not locations then return nil end
+    local y, P, Y = next, locations:GetChildren()
     for H, H in y, P, Y do
         if
             H.Name == "Rough Sea"
             and t:DistanceFromCharacter(H.Position) <= 3000
-            and Vector3.new(0.0010000000474974513, 0.0010000000474974513, 0.0010000000474974513) ~= workspace._WorldOrigin.RainEmitterPart.Size
+            and rain
+            and Vector3.new(0.0010000000474974513, 0.0010000000474974513, 0.0010000000474974513) ~= rain.Size
             and not H:FindFirstChild("Ignored")
         then
             return H
@@ -9418,6 +9490,50 @@ function DetectMultiStartRaid(b)
 end
 end)
 pcall(function()
+function AZWorldLocation(name)
+    local origin = workspace:FindFirstChild("_WorldOrigin")
+    local locations = origin and origin:FindFirstChild("Locations")
+    return locations and locations:FindFirstChild(name) or nil
+end
+
+function AZDangerLevelVisible()
+    local player = game:GetService("Players").LocalPlayer
+    local gui = player and player:FindFirstChild("PlayerGui")
+    local main = gui and gui:FindFirstChild("Main")
+    local compass = main and main:FindFirstChild("Compass")
+    local frame = compass and compass:FindFirstChild("Frame")
+    local level = frame and frame:FindFirstChild("DangerLevel")
+    return level and level.Visible == true or false
+end
+
+function AZDangerLevelValue()
+    local player = game:GetService("Players").LocalPlayer
+    local gui = player and player:FindFirstChild("PlayerGui")
+    local main = gui and gui:FindFirstChild("Main")
+    local compass = main and main:FindFirstChild("Compass")
+    local frame = compass and compass:FindFirstChild("Frame")
+    local level = frame and frame:FindFirstChild("DangerLevel")
+    local label = level and level:FindFirstChild("TextLabel")
+    return tonumber(label and label.Text) or 0
+end
+
+function AZRaidTimerVisible()
+    local player = game:GetService("Players").LocalPlayer
+    local gui = player and player:FindFirstChild("PlayerGui")
+    local main = gui and gui:FindFirstChild("Main")
+    local hud = main and main:FindFirstChild("TopHUDList")
+    local timer = hud and hud:FindFirstChild("RaidTimer")
+    return timer and timer.Visible == true or false
+end
+
+function AZDamageCounterVisible()
+    local player = game:GetService("Players").LocalPlayer
+    local gui = player and player:FindFirstChild("PlayerGui")
+    local main = gui and gui:FindFirstChild("Main")
+    local counter = main and main:FindFirstChild("DmgCounter")
+    return counter and counter.Visible == true or false
+end
+
 function Multiraid(b)
     local E = game.PlaceId == getgenv().CheckPlaceId2
         and (game:GetService("Workspace").Map.CircleIsland.RaidSummon2.Button:FindFirstChild("Main"))
@@ -9425,7 +9541,7 @@ function Multiraid(b)
         then game:GetService("Workspace").Map:FindFirstChild("Boat Castle")
             and (game:GetService("Workspace").Map["Boat Castle"].RaidSummon2.Button:FindFirstChild("Main"))
         else E
-    if not t.PlayerGui.Main.TopHUDList.RaidTimer.Visible and not CheckInRaid() then
+    if not AZRaidTimerVisible() and not CheckInRaid() then
         if not E then
             if not DetectItemPlr("Special Microchip") then
                 toTarget(CFrame.new(-5500, 314, -2855))
@@ -9437,7 +9553,7 @@ function Multiraid(b)
     end
     if Settings["Account Pick Slot Raid"] then
         if
-            not t.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+            not AZRaidTimerVisible()
             and not CheckInRaid()
             and not NearSlotRaid(E.Parent.Parent)
         then
@@ -9461,7 +9577,7 @@ function Multiraid(b)
         end
         return
     end
-    if t.PlayerGui.Main.TopHUDList.RaidTimer.Visible and (CheckInRaid()) then
+    if AZRaidTimerVisible() and (CheckInRaid()) then
         getgenv().waitgoraid = true
         getgenv().buychip = true
         E = DetectMobRaid()
@@ -9492,7 +9608,7 @@ function Multiraid(b)
         Settings["Account Buy Chip"]
         and getgenv().buychip
         and t.Data.Level.Value >= 1100
-        and not t.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+        and not AZRaidTimerVisible()
         and not DetectItemPlr("Special Microchip")
         and not CheckInRaid()
     then
@@ -11285,9 +11401,14 @@ KitsuneEventSection.CreateToggle(
 end)
 pcall(function()
 function DetectIslandKitsune()
+    local map = workspace:FindFirstChild("Map")
+    local island = map and map:FindFirstChild("KitsuneIsland")
+    local dialog = island and island:FindFirstChild("ShrineDialogPart")
+    local prompt = dialog and dialog:FindFirstChildWhichIsA("ProximityPrompt", true)
     if
-        game.workspace.Map:FindFirstChild("KitsuneIsland")
-        and workspace.Map.KitsuneIsland.ShrineDialogPart.ProximityPrompt.Enabled
+        island
+        and prompt
+        and prompt.Enabled
     then
         return true
     end
@@ -11368,20 +11489,28 @@ function CollectSoulEmber()
         -- old near-target CFrame write was another visible snap/rubber-band.
         toTarget(y.Part.CFrame)
     else
-        toTarget(game.workspace._WorldOrigin.Locations["Kitsune Island"].CFrame)
+        local island = AZWorldLocation("Kitsune Island")
+        if island then toTarget(island.CFrame) end
     end
 end
 end)
 pcall(function()
 function AutoSummonAzureEmber()
     if
-        not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+        not AZRaidTimerVisible()
         and (DetectIslandKitsune())
     then
-        if t:DistanceFromCharacter(game.Workspace.Map.KitsuneIsland.ShrineInactive.WorldPivot.Position) >= 10 then
-            toTarget(game.Workspace.Map.KitsuneIsland.ShrineInactive.WorldPivot)
+        local map = workspace:FindFirstChild("Map")
+        local island = map and map:FindFirstChild("KitsuneIsland")
+        local shrine = island and island:FindFirstChild("ShrineInactive")
+        if not shrine then return end
+        if t:DistanceFromCharacter(shrine.WorldPivot.Position) >= 10 then
+            toTarget(shrine.WorldPivot)
         else
-            game:GetService("ReplicatedStorage").Modules.Net:FindFirstChild("RE/TouchKitsuneStatue"):FireServer()
+            local modules = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
+            local net = modules and modules:FindFirstChild("Net")
+            local remote = net and net:FindFirstChild("RE/TouchKitsuneStatue")
+            if remote then remote:FireServer() end
             wait(5)
         end
     end
@@ -11391,9 +11520,12 @@ pcall(function()
 function TradeAzureEmber()
     if
         CheckCountItem("Azure Ember", tonumber(Settings["Values Azure Ember"]))
-        and game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+        and AZRaidTimerVisible()
     then
-        game:GetService("ReplicatedStorage").Modules.Net:FindFirstChild("RF/KitsuneStatuePray"):InvokeServer()
+        local modules = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
+        local net = modules and modules:FindFirstChild("Net")
+        local remote = net and net:FindFirstChild("RF/KitsuneStatuePray")
+        if remote then remote:InvokeServer() end
         wait(5)
     end
 end
@@ -11416,8 +11548,9 @@ kitsuneWorker=task.spawn(function()
         end
         pcall(function()
             if Settings["Teleport To Kitsune Island"] then
-                if game.workspace._WorldOrigin.Locations:FindFirstChild("Kitsune Island") then
-                    toTarget(game.workspace._WorldOrigin.Locations["Kitsune Island"].CFrame)
+                local island = AZWorldLocation("Kitsune Island")
+                if island then
+                    toTarget(island.CFrame)
                 end
             end
             if Settings["Auto Spawn Kitsune Island"] then
@@ -11428,7 +11561,7 @@ kitsuneWorker=task.spawn(function()
                 end)
             end
             if Settings["Auto Collect Soul Ember"] then
-                if game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible then
+                if AZRaidTimerVisible() then
                     CollectSoulEmber()
                 end
             end
@@ -11538,7 +11671,7 @@ function AutoFindLeviathan()
         return
     end
     local g = checkboatFind()
-    if not game.workspace._WorldOrigin.Locations:FindFirstChild("Frozen Dimension") then
+    if not AZWorldLocation("Frozen Dimension") then
         getgenv().RespawnLeviathan = true
         local I = checkboat()
         if not I and Settings["Auto Buy Boat Beast Hunter"] then
@@ -11571,7 +11704,7 @@ function AutoFindLeviathan()
             local C = false
             g.VehicleSeat.BodyVelocity.MaxForce = Vector3.new(1 / 0, 1 / 0, 1 / 0)
             local J = s(g.VehicleSeat.Position.Y, 1000)
-            if not t.PlayerGui.Main.Compass.Frame.DangerLevel.Visible then
+            if not AZDangerLevelVisible() then
                 wait(0.2)
                 g.VehicleSeat.CFrame = g.VehicleSeat.CFrame * CFrame.new(0, J, 0)
                 wait(1)
@@ -11596,11 +11729,8 @@ function AutoFindLeviathan()
                 if
                     C
                     and (
-                        t.PlayerGui.Main.Compass.Frame.DangerLevel.Visible
-                            and t.PlayerGui.Main.Compass.Frame.DangerText.Visible
-                            and tonumber(
-                                game:GetService("Players").LocalPlayer.PlayerGui.Main.Compass.Frame.DangerLevel.TextLabel.Text
-                            ) >= 1
+                        AZDangerLevelVisible()
+                            and AZDangerLevelValue() >= 1
                         or _(t.Character.HumanoidRootPart.CFrame) >= 4000
                     )
                 then
@@ -11669,7 +11799,7 @@ function AutoFindLeviathan()
                 end
             until not Settings["Auto Find Leviathan"]
                 or not t.Character.Humanoid.Sit
-                or (game.workspace._WorldOrigin.Locations:FindFirstChild("Frozen Dimension"))
+                or AZWorldLocation("Frozen Dimension")
                 or Settings["Auto Destroy IDK"] and getgenv().DesIdk
             g.VehicleSeat.BodyVelocity.MaxForce = Z
             getgenv().OldBoat = g
@@ -11916,18 +12046,26 @@ LeviathanEventSection.CreateToggle(
             spawn(function()
                 while Settings["Auto Start Leviathan"] and (task.wait(2.5)) do
                     local g, g = pcall(function()
-                        if game.workspace._WorldOrigin.Locations:FindFirstChild("Frozen Dimension") then
+                        if AZWorldLocation("Frozen Dimension") then
                             local I
-                            for _, _ in pairs(game:GetService("Workspace").NPCs:GetChildren()) do
-                                I = if _.Name == "Frozen Watcher" then _ else I
+                            local npcFolder = game:GetService("Workspace"):FindFirstChild("NPCs")
+                            if npcFolder then
+                                for _, _ in pairs(npcFolder:GetChildren()) do
+                                    I = if _.Name == "Frozen Watcher" then _ else I
+                                end
                             end
-                            for _, _ in pairs(game:GetService("ReplicatedStorage").NPCs:GetChildren()) do
-                                I = if _.Name == "Frozen Watcher" then _ else I
+                            local storedNpcFolder = game:GetService("ReplicatedStorage"):FindFirstChild("NPCs")
+                            if storedNpcFolder then
+                                for _, _ in pairs(storedNpcFolder:GetChildren()) do
+                                    I = if _.Name == "Frozen Watcher" then _ else I
+                                end
                             end
-                            if I and t:DistanceFromCharacter(I.HumanoidRootPart.Position) < 8 then
+                            local watcherRoot = I and (I:FindFirstChild("HumanoidRootPart") or I.PrimaryPart)
+                            if not watcherRoot then return end
+                            if t:DistanceFromCharacter(watcherRoot.Position) < 8 then
                                 game.ReplicatedStorage.Remotes.CommF_:InvokeServer("OpenLeviathanGate")
                             else
-                                toTarget(I.HumanoidRootPart.CFrame)
+                                toTarget(watcherRoot.CFrame)
                             end
                         end
                     end)
@@ -12002,6 +12140,7 @@ LeviathanEventSection.CreateSlider(
 end)
 pcall(function()
 function DetectLeviathan(s, g)
+    if not s then return nil end
     local I, _, y = next, s:GetChildren()
     for P, P in I, _, y do
         if P.Name == "Leviathan Tail" and (P:GetAttribute("HealthEnabled")) and P.Health.Value > 0 then
@@ -12026,6 +12165,7 @@ end
 end)
 pcall(function()
 function MultiSegmentLeviathan(s, g)
+    if not s then return nil end
     if g then
         local I, _, y, P = Settings["Value Damage Multi Segments"] or 30000, next, s:GetChildren()
         for s, s in _, y, P do
@@ -12043,9 +12183,11 @@ end
 end)
 pcall(function()
 function AutoAttackLeviathan()
-    local s = MultiSegmentLeviathan(game.workspace.SeaBeasts, 2)
-        or (MultiSegmentLeviathan(game.workspace.SeaBeasts, 3))
-        or (MultiSegmentLeviathan(game.workspace.SeaBeasts, 4))
+    local seaBeasts = workspace:FindFirstChild("SeaBeasts")
+    if not seaBeasts then return end
+    local s = MultiSegmentLeviathan(seaBeasts, 2)
+        or (MultiSegmentLeviathan(seaBeasts, 3))
+        or (MultiSegmentLeviathan(seaBeasts, 4))
     if Settings["Attack Multi Segments Leviathan"] then
         local g = Settings["Value Damage Multi Segments"] or 30000
         if s then
@@ -12055,7 +12197,7 @@ function AutoAttackLeviathan()
                     Instance.new("IntValue", s).Name = "Tinhdamage"
                 end
                 if s:FindFirstChild("Tinhdamage") and s.Tinhdamage.Value < g then
-                    if game:GetService("Players").LocalPlayer.PlayerGui.Main.DmgCounter.Visible and l then
+                    if AZDamageCounterVisible() and l then
                         s.Tinhdamage.Value = s.Tinhdamage.Value + b
                         X, l = b, false
                         task.wait(0.1)
@@ -12080,8 +12222,8 @@ function AutoAttackLeviathan()
                     end
                 elseif Settings["Use Click M1 Skull Guitar Leviathan"] then
                     equiptool(NameWeapon("Gun"))
-                    SpamGunSkullGuitar(v.Hitbox11)
-                    if t:DistanceFromCharacter(v.Hitbox11.Position) < 400 then
+                    SpamGunSkullGuitar(s.Hitbox11)
+                    if t:DistanceFromCharacter(s.Hitbox11.Position) < 400 then
                         UseSkillGun()
                     end
                 elseif t:DistanceFromCharacter(s.RootPart.Position) < 400 then
@@ -12095,10 +12237,10 @@ function AutoAttackLeviathan()
             return
         end
     end
-    local b = DetectLeviathan(game.workspace.SeaBeasts, 2)
-        or (DetectLeviathan(game.workspace.SeaBeasts, 3))
-        or (DetectLeviathan(game.workspace.SeaBeasts, 4))
-        or (DetectLeviathan(game.workspace.SeaBeasts))
+    local b = DetectLeviathan(seaBeasts, 2)
+        or (DetectLeviathan(seaBeasts, 3))
+        or (DetectLeviathan(seaBeasts, 4))
+        or (DetectLeviathan(seaBeasts))
     if b then
         repeat
             task.wait()
@@ -12295,10 +12437,14 @@ pcall(function()
 function checkboatBeastHunter()
     local b = Settings["Select Owner Boat Beast Hunter"]
     b = if Settings["Use Your Boat Beast Hunter"] then t.Name else b
-    local X, g, l = next, game:GetService("Workspace").Boats:GetChildren()
+    local boats = game:GetService("Workspace"):FindFirstChild("Boats")
+    if not boats then return false end
+    local X, g, l = next, boats:GetChildren()
     for I, I in X, g, l do
         if I:IsA("Model") then
-            if I:FindFirstChild("Owner") and tostring(I.Owner.Value) == b and I.Humanoid.Value > 0 then
+            local owner = I:FindFirstChild("Owner")
+            local health = I:FindFirstChild("Humanoid")
+            if owner and health and tostring(owner.Value) == b and health.Value > 0 then
                 return I
             end
         end
@@ -12308,44 +12454,51 @@ end
 end)
 pcall(function()
 function ShootHeartLeviathan()
-    if workspace.Map:FindFirstChild("FrozenHeart") then
-        if not workspace.Map.FrozenHeart.Inside:GetAttribute("Harpooned") then
-            local b = checkboatBeastHunter()
+    local map = workspace:FindFirstChild("Map")
+    local heart = map and map:FindFirstChild("FrozenHeart")
+    local inside = heart and heart:FindFirstChild("Inside")
+    local cube = heart and heart:FindFirstChild("Cube")
+    local b = checkboatBeastHunter()
+    if heart and inside and cube and b and not inside:GetAttribute("Harpooned") then
+            local vehicleSeat = b:FindFirstChild("VehicleSeat")
+            local harpoon = b:FindFirstChild("Harpoon")
+            local harpoonSeat = harpoon and harpoon:FindFirstChild("Seat")
+            if not (vehicleSeat and harpoon and harpoonSeat) then return end
             NoclipBoat(b)
             local X, g, l, I =
                 game:service("TweenService"),
                 CFrame.new(
-                    workspace.Map:FindFirstChild("FrozenHeart").Cube.Position.X,
+                    cube.Position.X,
                     b.WorldPivot.Y,
-                    workspace.Map:FindFirstChild("FrozenHeart").Cube.Position.Z
+                    cube.Position.Z
                 ) * CFrame.new(0, 0, 300),
                 CFrame.Angles,
                 math.rad
             local I = g * l(0, 6.283185307179586, 0)
-            if (I.Position - b.VehicleSeat.Position).Magnitude > 5 then
+            if (I.Position - vehicleSeat.Position).Magnitude > 5 then
                 if t.Character.Humanoid.SeatPart and t.Character.Humanoid.SeatPart.Name == "VehicleSeat" then
-                    local heartFly = manageTween(b.VehicleSeat, I, 150, "TweenBoat")
+                    local heartFly = manageTween(vehicleSeat, I, 150, "TweenBoat")
                     while heartFly and heartFly.PlaybackState == Enum.PlaybackState.Playing do
                         task.wait(0.1)
                     end
                     wait(1)
-                    s(b, workspace.Map:FindFirstChild("FrozenHeart").Inside.Position)
+                    s(b, inside.Position)
                 else
-                    toTarget(b.VehicleSeat.CFrame)
+                    toTarget(vehicleSeat.CFrame)
                 end
             elseif t.Character.Humanoid.SeatPart and t.Character.Humanoid.SeatPart.Parent.Name == "Harpoon" then
                 local s = {
                     [1] = "FireHarpoon",
                     [2] = 0.7853981633974483,
                     [3] = 4.4342573293783646E-4,
-                    [4] = b.Harpoon,
+                    [4] = harpoon,
                     [5] = workspace:GetServerTimeNow(),
                 }
                 game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer(unpack(s))
             else
-                toTarget(b.Harpoon.Seat.CFrame)
+                toTarget(harpoonSeat.CFrame)
             end
-        else
+        elseif heart and inside and inside:GetAttribute("Harpooned") then
             A.CreateNoti({ Title = "win", Desc = "Successfully Fire Shoot Heart Leviathan", ShowTime = 5 })
             wait(5)
         end
@@ -12377,7 +12530,7 @@ LeviathanEventSection.CreateToggle(
             spawn(function()
                 while Settings["Teleport Frozen Dimension"] and (wait()) do
                     pcall(function()
-                        if game.workspace._WorldOrigin.Locations:FindFirstChild("Frozen Dimension") then
+                        if AZWorldLocation("Frozen Dimension") then
                             local s = DetectNpc("Frozen Watcher")
                             if s then
                                 toTarget(s.HumanoidRootPart.CFrame)
@@ -12404,32 +12557,26 @@ LeviathanEventSection.CreateToggle(
             spawn(function()
                 while Settings["Tween Boat To Frozen Dimension"] and (wait()) do
                     pcall(function()
-                        if game.workspace._WorldOrigin.Locations:FindFirstChild("Frozen Dimension") then
-                            AllNPCS = {}
-                            for s, s in pairs(game:GetService("Workspace").NPCs:GetChildren()) do
-                                table.insert(AllNPCS, s)
-                            end
-                            for s, s in pairs(game:GetService("ReplicatedStorage").NPCs:GetChildren()) do
-                                table.insert(AllNPCS, s)
-                            end
-                            for s, X in pairs(AllNPCS) do
-                                if X.Name == "Frozen Watcher" then
-                                    s = checkboatFind()
+                        if AZWorldLocation("Frozen Dimension") then
+                            local X = AZFindNpcModel("Frozen Watcher")
+                            local boat = checkboatFind()
+                            local watcherRoot = X and (X:FindFirstChild("HumanoidRootPart") or X.PrimaryPart)
+                            local boatSeat = boat and boat:FindFirstChild("VehicleSeat")
+                            if X and watcherRoot and boat and boatSeat then
                                     repeat
                                         task.wait()
                                         local g = CFrame.new(
-                                            X.HumanoidRootPart.Position.X,
-                                            s.VehicleSeat.Position.Y,
-                                            X.HumanoidRootPart.Position.Z
+                                            watcherRoot.Position.X,
+                                            boatSeat.Position.Y,
+                                            watcherRoot.Position.Z
                                         )
-                                        manageTween(s.VehicleSeat, g, 350, "TweenBoatToFrozen")
-                                        NoclipBoat(s)
-                                    until game:GetService("Workspace").NPCs:FindFirstChild("Frozen Watcher")
+                                        manageTween(boatSeat, g, 350, "TweenBoatToFrozen")
+                                        NoclipBoat(boat)
+                                    until not AZFindNpcModel("Frozen Watcher")
                                         or not Settings["Tween Boat To Frozen Dimension"]
-                                    if getgenv().TweenBoatToFrozen then
-                                        getgenv().TweenBoatToFrozen:Pause()
-                                        getgenv().TweenBoatToFrozen:Cancel()
-                                    end
+                                if getgenv().TweenBoatToFrozen then
+                                    getgenv().TweenBoatToFrozen:Pause()
+                                    getgenv().TweenBoatToFrozen:Cancel()
                                 end
                             end
                         end
@@ -12862,18 +13009,69 @@ pcall(function()
 RaceDracoSection = RaceMain.CreateSection("Race Draco")
 end)
 pcall(function()
+-- Shared safe lookups for Draco/Volcano.  The old port indexed NPCManager and
+-- PlayerGui directly; during streaming those objects are legitimately absent.
+function AZFindNpcModel(name)
+    local folders = {
+        workspace:FindFirstChild("NPCs"),
+        game:GetService("ReplicatedStorage"):FindFirstChild("NPCs"),
+    }
+    for _, folder in ipairs(folders) do
+        if folder then
+            local direct = folder:FindFirstChild(name)
+            if direct then return direct end
+        end
+    end
+    if type(NPCManager) == "table" and type(NPCManager.getNPCsByName) == "function" then
+        local ok, list = pcall(NPCManager.getNPCsByName, name)
+        if ok and type(list) == "table" then
+            for _, entry in ipairs(list) do
+                local model = entry
+                if type(entry) == "table" then
+                    local state = entry._modelState
+                    model = state and state._instance
+                end
+                if typeof(model) == "Instance" and model.Parent then
+                    return model
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function AZDracoTrialModel()
+    local map = workspace:FindFirstChild("Map")
+    return map and map:FindFirstChild("DracoTrial") or nil
+end
+
+function AZDracoRaidTimerVisible()
+    local player = game:GetService("Players").LocalPlayer
+    local gui = player and player:FindFirstChild("PlayerGui")
+    local main = gui and gui:FindFirstChild("Main")
+    local hud = main and main:FindFirstChild("TopHUDList")
+    local timer = hud and hud:FindFirstChild("RaidTimer")
+    return timer and timer.Visible == true or false
+end
+
 function DetectFireFlower()
-    local b, s, X = next, workspace.FireFlowers:GetChildren()
+    local flowers = workspace:FindFirstChild("FireFlowers")
+    if not flowers then return nil end
+    local b, s, X = next, flowers:GetChildren()
     for g, g in b, s, X do
         if g:IsA("Model") then
-            return g
+            local root = g.PrimaryPart or g:FindFirstChildWhichIsA("BasePart", true)
+            if root then return g end
         end
     end
 end
 end)
 pcall(function()
 function AutoUpgradeRaceDraco()
-    if game.Players.LocalPlayer.Data.Race.Value ~= "Draco" then
+    local player = game:GetService("Players").LocalPlayer
+    local data = player and player:FindFirstChild("Data")
+    local race = data and data:FindFirstChild("Race")
+    if not race or race.Value ~= "Draco" then
         A.CreateNoti({ Title = "win", Desc = "Change Race Draco plz", ShowTime = 5 })
         wait(5)
         return
@@ -12882,41 +13080,47 @@ function AutoUpgradeRaceDraco()
         wait(5)
         return
     end
-    local s = workspace.NPCs:FindFirstChild("Dragon Wizard")
-        or (game:GetService("ReplicatedStorage").NPCs:FindFirstChild("Dragon Wizard"))
-        or NPCManager.getNPCsByName("Dragon Wizard")[1]._modelState._instance
-    if not getgenv().QuestDraco or getgenv().QuestDraco and not table.find(b, getgenv().QuestDraco.AvailableVQuest) then
+    local s = AZFindNpcModel("Dragon Wizard")
+    local root = s and (s:FindFirstChild("HumanoidRootPart") or s.PrimaryPart)
+    local net = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
+    net = net and net:FindFirstChild("Net")
+    local questRemote = net and net:FindFirstChild("RF/InteractDragonQuest")
+    if not (s and root and questRemote) then return end
+
+    local quest = getgenv().QuestDraco
+    if type(quest) ~= "table" then
         if t:DistanceFromCharacter(s.HumanoidRootPart.Position) > 8 then
             toTarget(s.HumanoidRootPart.CFrame * CFrame.new(0, 4, 4))
         else
-            getgenv().QuestDraco = game:GetService("ReplicatedStorage").Modules.Net["RF/InteractDragonQuest"]
-                :InvokeServer({ NPC = "Dragon Wizard", Command = "Speak" })
+            getgenv().QuestDraco = questRemote:InvokeServer({ NPC = "Dragon Wizard", Command = "Speak" })
             wait(1)
             if
-                getgenv().QuestDraco and getgenv().QuestDraco.AvailableVQuest == "V2"
-                or getgenv().QuestDraco.AvailableVQuest == "V3"
+                getgenv().QuestDraco
+                and (
+                    getgenv().QuestDraco.AvailableVQuest == "V2"
+                    or getgenv().QuestDraco.AvailableVQuest == "V3"
+                )
             then
-                game:GetService("ReplicatedStorage").Modules.Net["RF/InteractDragonQuest"]
-                    :InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Begin" })
-                getgenv().QuestDraco = game:GetService("ReplicatedStorage").Modules.Net["RF/InteractDragonQuest"]
-                    :InvokeServer({ NPC = "Dragon Wizard", Command = "Speak" })
+                questRemote:InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Begin" })
+                getgenv().QuestDraco = questRemote:InvokeServer({ NPC = "Dragon Wizard", Command = "Speak" })
             end
         end
+        return
     elseif getgenv().QuestDraco.AvailableVQuest == "V2TurnInReady" then
-        game:GetService("ReplicatedStorage").Modules.Net["RF/InteractDragonQuest"]
-            :InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Complete" })
+        questRemote:InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Complete" })
         getgenv().QuestDraco = nil
     elseif getgenv().QuestDraco.AvailableVQuest == "V3TurnInReady" then
-        game:GetService("ReplicatedStorage").Modules.Net["RF/InteractDragonQuest"]
-            :InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Complete" })
+        questRemote:InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Complete" })
         getgenv().QuestDraco = nil
     elseif getgenv().QuestDraco.AvailableVQuest == "V2InProgress" then
         if not CheckCountItem("Fire Flower", 5) then
             local b = DetectFireFlower()
             if b then
-                toTarget(b.PrimaryPart.CFrame)
-                if t:DistanceFromCharacter(b.PrimaryPart.Position) < 8 then
-                    fireproximityprompt(b.ProximityPrompt, 1)
+                local flowerRoot = b.PrimaryPart or b:FindFirstChildWhichIsA("BasePart", true)
+                local prompt = b:FindFirstChildWhichIsA("ProximityPrompt", true)
+                if flowerRoot then toTarget(flowerRoot.CFrame) end
+                if flowerRoot and t:DistanceFromCharacter(flowerRoot.Position) < 8 and prompt then
+                    fireproximityprompt(prompt, 1)
                 end
             else
                 local b = DetectMob("Forest Pirate")
@@ -12952,8 +13156,7 @@ function AutoUpgradeRaceDraco()
         elseif t:DistanceFromCharacter(s.HumanoidRootPart.Position) > 8 then
             toTarget(s.HumanoidRootPart.CFrame * CFrame.new(0, 4, 4))
         else
-            game:GetService("ReplicatedStorage").Modules.Net["RF/InteractDragonQuest"]
-                :InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Complete" })
+            questRemote:InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Complete" })
             getgenv().QuestDraco = nil
         end
     elseif getgenv().QuestDraco.AvailableVQuest == "V3InProgress" then
@@ -12999,8 +13202,7 @@ function AutoUpgradeRaceDraco()
         elseif t:DistanceFromCharacter(s.HumanoidRootPart.Position) > 8 then
             toTarget(s.HumanoidRootPart.CFrame * CFrame.new(0, 4, 4))
         else
-            game:GetService("ReplicatedStorage").Modules.Net["RF/InteractDragonQuest"]
-                :InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Complete" })
+            questRemote:InvokeServer({ NPC = "Dragon Wizard", Command = "Ascension", Action = "Complete" })
             getgenv().QuestDraco = nil
             getgenv().KilledTerroshark = false
         end
@@ -13029,6 +13231,7 @@ RaceDracoSection.CreateToggle(
 end)
 pcall(function()
 function CheckRelicChuaDat(b)
+    if typeof(b) ~= "Instance" then return false end
     for s, s in pairs(b:GetDescendants()) do
         if s:IsA("ParticleEmitter") and s.Enabled then
             return true
@@ -13038,8 +13241,9 @@ end
 end)
 pcall(function()
 function GetRelicChuaDat(b)
+    if type(b) ~= "table" then return nil end
     for s, X in next, b, nil do
-        if string.find(s, "RelicModel") and (CheckRelicChuaDat(X)) then
+        if type(s) == "string" and string.find(s, "RelicModel") and typeof(X) == "Instance" and (CheckRelicChuaDat(X)) then
             return X, s
         end
     end
@@ -13047,9 +13251,13 @@ end
 end)
 pcall(function()
 function GetRelicChuanbiDat(b)
+    if type(b) ~= "table" then return nil end
     for s, X in next, b, nil do
         if
-            string.find(s, "RelicModel")
+            type(s) == "string"
+            and string.find(s, "RelicModel")
+            and typeof(X) == "Instance"
+            and X.PrimaryPart
             and (X.PrimaryPart:FindFirstChild("AlignPosition"))
             and (CheckRelicChuaDat(X))
         then
@@ -13061,7 +13269,9 @@ end)
 pcall(function()
 function CheckModelTrialDraco()
     local b = {}
-    v28 = workspace:WaitForChild("Map",10):WaitForChild("DracoTrial",10)
+    local map = workspace:FindFirstChild("Map")
+    local v28 = map and map:FindFirstChild("DracoTrial")
+    if not v28 then return b end
     local s = {
         "Relic1",
         "Relic2",
@@ -13082,17 +13292,19 @@ function CheckModelTrialDraco()
     for X, X in pairs(s) do
         b[X] = v28:FindFirstChild(X, true)
     end
-    local X, g, R = next, workspace._WorldOrigin:GetChildren()
+    local origin = workspace:FindFirstChild("_WorldOrigin")
+    if not origin then return b end
+    local X, g, R = next, origin:GetChildren()
     for l, l in X, g, R do
         if l:IsA("Model") and l.Name == "Relic" then
             s = l:FindFirstChildWhichIsA("MeshPart")
-            if s.Color == Color3.fromRGB(132, 203, 0) then
+            if s and s.Color == Color3.fromRGB(132, 203, 0) then
                 b.RelicModel1 = l
             end
-            if s.Color == Color3.fromRGB(232, 106, 110) then
+            if s and s.Color == Color3.fromRGB(232, 106, 110) then
                 b.RelicModel2 = l
             end
-            if s.Color == Color3.fromRGB(191, 153, 0) then
+            if s and s.Color == Color3.fromRGB(191, 153, 0) then
                 b.RelicModel3 = l
             end
         end
@@ -13108,43 +13320,53 @@ ToggleAutoTrialDraco = RaceDracoSection.CreateToggle(
             spawn(function()
                 while Settings["Auto Trial Draco"] and (task.wait(0.1)) do
                     local s, s = pcall(function()
+                        local trial = AZDracoTrialModel()
+                        if not trial then return end
+                        local origin = workspace:FindFirstChild("_WorldOrigin")
+                        local locations = origin and origin:FindFirstChild("Locations")
+                        local trialFlames = locations and locations:FindFirstChild("Trial of Flames")
+                        if not trialFlames then return end
                         if
-                            t:DistanceFromCharacter(workspace._WorldOrigin.Locations["Trial of Flames"].Position)
+                            t:DistanceFromCharacter(trialFlames.Position)
                             <= 3000
                         then
-                            if workspace.Map.DracoTrial.TrialDoor.DoorTouch:FindFirstChild("TouchInterest") then
+                            local door = trial:FindFirstChild("TrialDoor")
+                            local doorTouch = door and door:FindFirstChild("DoorTouch")
+                            if doorTouch and doorTouch:FindFirstChild("TouchInterest") then
                                 getgenv().DoneTrialDraco = true
-                                toTarget(workspace.Map.DracoTrial.TrialDoor.DoorTouch.CFrame)
+                                toTarget(doorTouch.CFrame)
                                 wait(2)
                                 return
                             end
-                            if game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible then
+                            if AZDracoRaidTimerVisible() then
                                 local X = CheckModelTrialDraco()
                                 local g, R = GetRelicChuaDat(X)
                                 local l, S = GetRelicChuanbiDat(X)
                                 if l then
                                     local l = X["EndRelic" .. S:split("RelicModel")[2]]
-                                    local S = l:FindFirstChildWhichIsA("ProximityPrompt", true)
-                                    if t:DistanceFromCharacter(l.WorldPivot.Position) > 8 then
+                                    local S = l and l:FindFirstChildWhichIsA("ProximityPrompt", true)
+                                    if l and S and t:DistanceFromCharacter(l.WorldPivot.Position) > 8 then
                                         toTarget(l.WorldPivot)
-                                    else
+                                    elseif l and S then
                                         wait(2)
                                         fireproximityprompt(S)
                                         wait(2)
                                     end
                                 elseif g then
                                     local g = X["Relic" .. R:split("RelicModel")[2]]
-                                    local X = g:FindFirstChildWhichIsA("ProximityPrompt", true)
-                                    if t:DistanceFromCharacter(g.WorldPivot.Position) > 8 then
+                                    local X = g and g:FindFirstChildWhichIsA("ProximityPrompt", true)
+                                    if g and X and t:DistanceFromCharacter(g.WorldPivot.Position) > 8 then
                                         toTarget(g.WorldPivot)
-                                    else
+                                    elseif g and X then
                                         wait(2)
                                         fireproximityprompt(X)
                                         wait(2)
                                     end
                                 end
                             else
-                                game.ReplicatedStorage.Remotes.DracoTrial:InvokeServer()
+                                local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+                                local startTrial = remotes and remotes:FindFirstChild("DracoTrial")
+                                if startTrial then pcall(startTrial.InvokeServer, startTrial) end
                                 wait(3)
                             end
                         else
@@ -13154,9 +13376,12 @@ ToggleAutoTrialDraco = RaceDracoSection.CreateToggle(
                                 ToggleAutoTrialDraco:SetStage(false)
                                 return
                             end
-                            if game:GetService("Workspace").Map:FindFirstChild("PrehistoricIsland") then
-                                if workspace.Map.PrehistoricIsland:FindFirstChild("TrialTeleport") then
-                                    toTarget(workspace.Map.PrehistoricIsland.TrialTeleport.CFrame)
+                            local map = workspace:FindFirstChild("Map")
+                            local island = map and map:FindFirstChild("PrehistoricIsland")
+                            if island then
+                                local teleport = island:FindFirstChild("TrialTeleport")
+                                if teleport then
+                                    toTarget(teleport.CFrame)
                                 else
                                     local X = DetectNpc("Fossil Expert")
                                     if X then
@@ -13422,6 +13647,8 @@ end
 end)
 pcall(function()
 function FullyDraco()
+    local map = workspace:FindFirstChild("Map")
+    if not map then return end
     if not Settings["Auto Turn On V4"] then
         m:SetStage(true)
     end
@@ -13429,18 +13656,25 @@ function FullyDraco()
         getgenv().ToggleAutoChooseGears:SetStage(true)
     end
     if CheckAcientOneDracoStatus() == "Ready For Trial" then
+        local trial = AZDracoTrialModel()
+        local origin = workspace:FindFirstChild("_WorldOrigin")
+        local locations = origin and origin:FindFirstChild("Locations")
+        local trialFlames = locations and locations:FindFirstChild("Trial of Flames")
+        if not trial or not trialFlames then return end
         if getgenv().WaitingjoinTrial then
             wait(5)
             getgenv().WaitingjoinTrial = false
         end
-        if t:DistanceFromCharacter(workspace._WorldOrigin.Locations["Trial of Flames"].Position) <= 3000 then
-            if workspace.Map.DracoTrial.TrialDoor.DoorTouch:FindFirstChild("TouchInterest") then
+        if t:DistanceFromCharacter(trialFlames.Position) <= 3000 then
+            local trialDoor = trial:FindFirstChild("TrialDoor")
+            local doorTouch = trialDoor and trialDoor:FindFirstChild("DoorTouch")
+            if doorTouch and doorTouch:FindFirstChild("TouchInterest") then
                 getgenv().DoneTrialDraco = true
-                toTarget(workspace.Map.DracoTrial.TrialDoor.DoorTouch.CFrame)
+                toTarget(doorTouch.CFrame)
                 wait(2)
                 return
             end
-            if game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible then
+            if AZDracoRaidTimerVisible() then
                 local g = CheckModelTrialDraco()
                 local R, m = GetRelicChuaDat(g)
                 local l, S = GetRelicChuanbiDat(g)
@@ -13466,7 +13700,9 @@ function FullyDraco()
                     end
                 end
             else
-                game.ReplicatedStorage.Remotes.DracoTrial:InvokeServer()
+                local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+                local startTrial = remotes and remotes:FindFirstChild("DracoTrial")
+                if startTrial then pcall(startTrial.InvokeServer, startTrial) end
                 wait(3)
             end
         else
@@ -13524,12 +13760,13 @@ function FullyDraco()
                         end
                         return
                     elseif not CheckCountItem("Blaze Ember", 15) then
-                        local g = workspace.NPCs:FindFirstChild("Dragon Hunter")
-                            or (game:GetService("ReplicatedStorage").NPCs:FindFirstChild("Dragon Hunter"))
-                            or NPCManager.getNPCsByName("Dragon Hunter")[1]._modelState._instance
+                        local g = AZFindNpcModel("Dragon Hunter")
+                        if not g then return end
+                        local hunterRoot = g:FindFirstChild("HumanoidRootPart") or g.PrimaryPart
+                        if not hunterRoot then return end
                         if not getgenv().QuestHunterDragon then
-                            if t:DistanceFromCharacter(g.HumanoidRootPart.Position) > 8 then
-                                toTarget(g.HumanoidRootPart.CFrame * CFrame.new(0, 4, 4))
+                            if t:DistanceFromCharacter(hunterRoot.Position) > 8 then
+                                toTarget(hunterRoot.CFrame * CFrame.new(0, 4, 4))
                             else
                                 local g = game:GetService("ReplicatedStorage")
                                     :WaitForChild("Modules",10)
@@ -13666,8 +13903,8 @@ function FullyDraco()
                     getgenv().dacoMagnet = true
                     if
                         not game:GetService("Workspace").Map:FindFirstChild("PrehistoricIsland")
-                        and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-                        and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+                        and not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+                        and not AZPrehistoricTimerVisible("RaidTimer")
                     then
                         local g = checkboat()
                         if not g or g and t:DistanceFromCharacter(g.VehicleSeat.Position) >= 4000 then
@@ -13712,6 +13949,10 @@ function FullyDraco()
                     end
                 end
             else
+                local island = AZPrehistoricMap()
+                if not island then return end
+                local core = island:FindFirstChild("Core")
+                if not core then return end
                 if getgenv().turnoffnoclipBoatt then
                     getgenv().turnoffnoclipBoatt = false
                     local g = checkboat()
@@ -13737,13 +13978,15 @@ function FullyDraco()
                         return
                     end
                 end
-                if workspace.Map.PrehistoricIsland:FindFirstChild("TrialRock", true).Transparency == 1 then
+                local trialRock = island:FindFirstChild("TrialRock", true)
+                local trialTeleport = island:FindFirstChild("TrialTeleport")
+                if trialRock and trialRock.Transparency == 1 and trialTeleport then
                     getgenv().WaitingjoinTrial = true
-                    toTarget(workspace.Map.PrehistoricIsland.TrialTeleport.CFrame)
+                    toTarget(trialTeleport.CFrame)
                     return
                 end
                 if DetectLava() then
-                    local g, R, m = next, workspace.Map.PrehistoricIsland:GetDescendants()
+                    local g, R, m = next, island:GetDescendants()
                     for l, l in g, R, m do
                         if l.Name == "TouchInterest" and l.Parent.Name ~= "TrialTeleport" then
                             l:Destroy()
@@ -13752,27 +13995,27 @@ function FullyDraco()
                 end
                 AZClearVolcanoLava()
                 if
-                    not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-                    and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+                    not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+                    and not AZPrehistoricTimerVisible("RaidTimer")
                 then
                     if
-                        workspace.Map.PrehistoricIsland.Core:FindFirstChild("ActivationPrompt")
-                        and (workspace.Map.PrehistoricIsland.Core.ActivationPrompt:FindFirstChild("ProximityPrompt"))
+                        core:FindFirstChild("ActivationPrompt")
+                        and (core.ActivationPrompt:FindFirstChild("ProximityPrompt"))
                     then
-                        toTarget(workspace.Map.PrehistoricIsland.Core.ActivationPrompt.CFrame)
+                        toTarget(core.ActivationPrompt.CFrame)
                         if
-                            t:DistanceFromCharacter(workspace.Map.PrehistoricIsland.Core.ActivationPrompt.Position) < 8
+                            t:DistanceFromCharacter(core.ActivationPrompt.Position) < 8
                         then
                             fireproximityprompt(
-                                workspace.Map.PrehistoricIsland.Core.ActivationPrompt.ProximityPrompt,
+                                core.ActivationPrompt.ProximityPrompt,
                                 1
                             )
                             wait(3)
                         end
                         return
                     elseif
-                        not workspace.Map.PrehistoricIsland.Core:FindFirstChild("ActivationPrompt")
-                        and not workspace.Map.PrehistoricIsland.Core:FindFirstChild("FossilExpertSpawn")
+                        not core:FindFirstChild("ActivationPrompt")
+                        and not core:FindFirstChild("FossilExpertSpawn")
                     then
                         local g = DetectNpc("Fossil Expert")
                         if g then
@@ -13782,7 +14025,9 @@ function FullyDraco()
                     end
                 else
                     if b then
-                        local g = workspace.Map.PrehistoricIsland.Core.PrehistoricRelic.Skull
+                        local relic = core:FindFirstChild("PrehistoricRelic")
+                        local g = relic and relic:FindFirstChild("Skull")
+                        if not g then b = false return end
                         repeat
                             task.wait()
                             toTarget(g.Position, g.CFrame)
@@ -13815,9 +14060,9 @@ function FullyDraco()
                             end
                         until not IsMobAlive(g)
                             or not Settings["Fully Trial Draco"]
-                            or not game:GetService("Workspace").Map:FindFirstChild("PrehistoricIsland")
-                            or not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-                                and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+                            or not AZPrehistoricMap()
+                            or not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+                                and not AZPrehistoricTimerVisible("RaidTimer")
                     end
                     g = DetectRockVolcano()
                     if g then
@@ -13853,9 +14098,9 @@ function FullyDraco()
                                     or not Settings["Fully Trial Draco"]
                                     or not AZVolcanoRockGlowing(g)
                                     or (DetectGolem())
-                                    or not game:GetService("Workspace").Map:FindFirstChild("PrehistoricIsland")
-                                    or not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-                                        and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+                                    or not AZPrehistoricMap()
+                                    or not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+                                        and not AZPrehistoricTimerVisible("RaidTimer")
                                 R = DetectGolem()
                                 if not R then
                                     b = true
@@ -13881,9 +14126,9 @@ function FullyDraco()
                                 or not Settings["Fully Trial Draco"]
                                 or not AZVolcanoRockGlowing(g)
                                 or (DetectGolem())
-                                or not game:GetService("Workspace").Map:FindFirstChild("PrehistoricIsland")
-                                or not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-                                    and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+                                or not AZPrehistoricMap()
+                                or not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+                                    and not AZPrehistoricTimerVisible("RaidTimer")
                             R = DetectGolem()
                             if not R then
                                 b = true
@@ -14719,12 +14964,13 @@ function AutoCraftinMagnetVol()
             end
             return
         elseif not CheckCountItem("Blaze Ember", 15) then
-            local g = workspace.NPCs:FindFirstChild("Dragon Hunter")
-                or (game:GetService("ReplicatedStorage").NPCs:FindFirstChild("Dragon Hunter"))
-                or NPCManager.getNPCsByName("Dragon Hunter")[1]._modelState._instance
+            local g = AZFindNpcModel("Dragon Hunter")
+            if not g then return end
+            local hunterRoot = g:FindFirstChild("HumanoidRootPart") or g.PrimaryPart
+            if not hunterRoot then return end
             if not getgenv().QuestHunterDragon then
-                if t:DistanceFromCharacter(g.HumanoidRootPart.Position) > 8 then
-                    toTarget(g.HumanoidRootPart.CFrame * CFrame.new(0, 4, 4))
+                if t:DistanceFromCharacter(hunterRoot.Position) > 8 then
+                    toTarget(hunterRoot.CFrame * CFrame.new(0, 4, 4))
                 else
                     local g = game:GetService("ReplicatedStorage")
                         :WaitForChild("Modules",10)
@@ -15093,7 +15339,10 @@ ToggleAutoFindPrehistoricIsland = FarmingVolcanoSection.CreateToggle(
 end)
 pcall(function()
 function AutoAttackVolcano()
-    if AZPrehistoricMap() then
+    local island = AZPrehistoricMap()
+    if island then
+        local core = island:FindFirstChild("Core")
+        if not core then return end
         if not t:GetAttribute("CurrentLocation") or t:GetAttribute("CurrentLocation") ~= "Prehistoric Island" then
             local g = DetectNpc("Fossil Expert")
             if g then
@@ -15102,7 +15351,7 @@ function AutoAttackVolcano()
             end
         end
         if DetectLava() then
-            local g, f, R = next, workspace.Map.PrehistoricIsland:GetDescendants()
+            local g, f, R = next, island:GetDescendants()
             for m, m in g, f, R do
                 if m.Name == "TouchInterest" and m.Parent.Name ~= "TrialTeleport" then
                     m:Destroy()
@@ -15111,22 +15360,22 @@ function AutoAttackVolcano()
         end
         AZClearVolcanoLava()
         if
-            not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-            and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+            not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+            and not AZPrehistoricTimerVisible("RaidTimer")
         then
             if
-                workspace.Map.PrehistoricIsland.Core:FindFirstChild("ActivationPrompt")
-                and (workspace.Map.PrehistoricIsland.Core.ActivationPrompt:FindFirstChild("ProximityPrompt"))
+                core:FindFirstChild("ActivationPrompt")
+                and (core.ActivationPrompt:FindFirstChild("ProximityPrompt"))
             then
-                toTarget(workspace.Map.PrehistoricIsland.Core.ActivationPrompt.CFrame)
-                if t:DistanceFromCharacter(workspace.Map.PrehistoricIsland.Core.ActivationPrompt.Position) < 8 then
-                    fireproximityprompt(workspace.Map.PrehistoricIsland.Core.ActivationPrompt.ProximityPrompt, 1)
+                toTarget(core.ActivationPrompt.CFrame)
+                if t:DistanceFromCharacter(core.ActivationPrompt.Position) < 8 then
+                    fireproximityprompt(core.ActivationPrompt.ProximityPrompt, 1)
                     wait(3)
                 end
                 return
             elseif
-                not workspace.Map.PrehistoricIsland.Core:FindFirstChild("ActivationPrompt")
-                and not workspace.Map.PrehistoricIsland.Core:FindFirstChild("FossilExpertSpawn")
+                not core:FindFirstChild("ActivationPrompt")
+                and not core:FindFirstChild("FossilExpertSpawn")
             then
                 local g = DetectNpc("Fossil Expert")
                 if g then
@@ -15136,7 +15385,9 @@ function AutoAttackVolcano()
             end
         else
             if b then
-                local g = workspace.Map.PrehistoricIsland.Core.PrehistoricRelic.Skull
+                local relic = core:FindFirstChild("PrehistoricRelic")
+                local g = relic and relic:FindFirstChild("Skull")
+                if not g then b = false return end
                 repeat
                     task.wait()
                     toTarget(g.CFrame)
@@ -15280,8 +15531,8 @@ FarmingVolcanoSection.CreateToggle(
                         local f = DetectBone()
                         if
                             f
-                            and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-                            and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+                            and not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+                            and not AZPrehistoricTimerVisible("RaidTimer")
                         then
                             toTarget(f.CFrame)
                         end
@@ -15295,8 +15546,11 @@ FarmingVolcanoSection.CreateToggle(
 end)
 pcall(function()
 function DetectDragonEggs()
-    if #workspace.Map.PrehistoricIsland.Core.SpawnedDragonEggs:GetChildren() > 0 then
-        for g, g in workspace.Map.PrehistoricIsland.Core.SpawnedDragonEggs:GetChildren() do
+    local island = AZPrehistoricMap and AZPrehistoricMap() or nil
+    local core = island and island:FindFirstChild("Core")
+    local eggs = core and core:FindFirstChild("SpawnedDragonEggs")
+    if eggs and #eggs:GetChildren() > 0 then
+        for g, g in eggs:GetChildren() do
             if
                 g.Name == "DragonEgg"
                 and (g:FindFirstChild("Molten"))
@@ -15336,7 +15590,8 @@ FarmingVolcanoSection.CreateToggle(
 end)
 pcall(function()
 function FullyEventVolcano()
-    if not AZPrehistoricMap() then
+    local island = AZPrehistoricMap and AZPrehistoricMap() or nil
+    if not island then
         getgenv().RespawnVolcano = true
         getgenv().turnoffnoclipBoatt = true
         if not CheckItemInventory("Volcanic Magnet") and not Settings["Ignore Craft Volcanic Magnet"] then
@@ -15381,12 +15636,13 @@ function FullyEventVolcano()
                 end
                 return
             elseif not CheckCountItem("Blaze Ember", 15) then
-                local g = workspace.NPCs:FindFirstChild("Dragon Hunter")
-                    or (game:GetService("ReplicatedStorage").NPCs:FindFirstChild("Dragon Hunter"))
-                    or NPCManager.getNPCsByName("Dragon Hunter")[1]._modelState._instance
+                local g = AZFindNpcModel("Dragon Hunter")
+                if not g then return end
+                local hunterRoot = g:FindFirstChild("HumanoidRootPart") or g.PrimaryPart
+                if not hunterRoot then return end
                 if not getgenv().QuestHunterDragon then
-                    if t:DistanceFromCharacter(g.HumanoidRootPart.Position) > 8 then
-                        toTarget(g.HumanoidRootPart.CFrame * CFrame.new(0, 4, 4))
+                    if t:DistanceFromCharacter(hunterRoot.Position) > 8 then
+                        toTarget(hunterRoot.CFrame * CFrame.new(0, 4, 4))
                     else
                         local g = game:GetService("ReplicatedStorage")
                             :WaitForChild("Modules",10)
@@ -15554,8 +15810,8 @@ function FullyEventVolcano()
             g = DetectBone()
             if
                 g
-                and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-                and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+                and not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+                and not AZPrehistoricTimerVisible("RaidTimer")
             then
                 toTarget(g.CFrame)
                 return
@@ -15563,8 +15819,8 @@ function FullyEventVolcano()
         end
         if
             t:GetAttribute("CurrentLocation") == "Prehistoric Island"
-            and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-            and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+            and not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+            and not AZPrehistoricTimerVisible("RaidTimer")
             and getgenv().CanReset
         then
             g = tick()
@@ -15584,7 +15840,7 @@ function FullyEventVolcano()
             end
         end
         if DetectLava() then
-            local f, R, m = next, workspace.Map.PrehistoricIsland:GetDescendants()
+            local f, R, m = next, island:GetDescendants()
             for E, E in f, R, m do
                 if E.Name == "TouchInterest" and E.Parent.Name ~= "TrialTeleport" then
                     E:Destroy()
@@ -15593,22 +15849,24 @@ function FullyEventVolcano()
         end
         AZClearVolcanoLava()
         if
-            not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.PrehistoricRaidTimer.Visible
-            and not game:GetService("Players").LocalPlayer.PlayerGui.Main.TopHUDList.RaidTimer.Visible
+            not AZPrehistoricTimerVisible("PrehistoricRaidTimer")
+            and not AZPrehistoricTimerVisible("RaidTimer")
         then
+            local core = island:FindFirstChild("Core")
+            if not core then return end
             if
-                workspace.Map.PrehistoricIsland.Core:FindFirstChild("ActivationPrompt")
-                and (workspace.Map.PrehistoricIsland.Core.ActivationPrompt:FindFirstChild("ProximityPrompt"))
+                core:FindFirstChild("ActivationPrompt")
+                and (core.ActivationPrompt:FindFirstChild("ProximityPrompt"))
             then
-                toTarget(workspace.Map.PrehistoricIsland.Core.ActivationPrompt.CFrame)
-                if t:DistanceFromCharacter(workspace.Map.PrehistoricIsland.Core.ActivationPrompt.Position) < 8 then
-                    fireproximityprompt(workspace.Map.PrehistoricIsland.Core.ActivationPrompt.ProximityPrompt, 1)
+                toTarget(core.ActivationPrompt.CFrame)
+                if t:DistanceFromCharacter(core.ActivationPrompt.Position) < 8 then
+                    fireproximityprompt(core.ActivationPrompt.ProximityPrompt, 1)
                     wait(3)
                 end
                 return
             elseif
-                not workspace.Map.PrehistoricIsland.Core:FindFirstChild("ActivationPrompt")
-                and not workspace.Map.PrehistoricIsland.Core:FindFirstChild("FossilExpertSpawn")
+                not core:FindFirstChild("ActivationPrompt")
+                and not core:FindFirstChild("FossilExpertSpawn")
             then
                 g = DetectNpc("Fossil Expert")
                 if g then
@@ -15619,7 +15877,10 @@ function FullyEventVolcano()
         else
             getgenv().CanReset = true
             if b then
-                local g = workspace.Map.PrehistoricIsland.Core.PrehistoricRelic.Skull
+                local core = island:FindFirstChild("Core")
+                local relic = core and core:FindFirstChild("PrehistoricRelic")
+                local g = relic and relic:FindFirstChild("Skull")
+                if not g then b = false return end
                 repeat
                     task.wait()
                     toTarget(g.CFrame)
@@ -20192,6 +20453,23 @@ then
 						end
 					end,
 				}
+				getgenv().__AZ_SetBringSettings = function(key, value)
+					if key == "Count" then
+						tbl11.Count = math.clamp(math.floor(tonumber(value) or 50), 1, 50)
+						getgenv().__AZ_BringMaxTargets = tbl11.Count
+					elseif key == "Radius" then
+						tbl11.Radius = math.clamp(tonumber(value) or 350, 90, 700)
+						getgenv().__AZ_BringRadius = tbl11.Radius
+					elseif key == "Enabled" then
+						tbl11.Enabled = value == true
+					elseif key == "AnyMob" then
+						tbl11.AnyMob = value == true
+					elseif key == "SkipPlayers" then
+						tbl11.SkipPlayers = value == true
+					elseif key == "AntiSteal" then
+						tbl11.AntiSteal = value == true
+					end
+				end
 				local tbl22
 
 				tbl22 = {
@@ -20549,11 +20827,7 @@ then
 						end
 					end
 
-						local bringCount = math.clamp(math.floor(tonumber(tbl11.Count) or 50), 1, 50)
-
-					if #BossTracker.Mobs <= bringCount then
-						return
-					end
+					local bringCount = math.clamp(math.floor(tonumber(tbl11.Count) or 50), 1, 50)
 					local tbl23 = {}
 
 					for _, v in BossTracker.Mobs do
@@ -20564,19 +20838,8 @@ then
 						return tbl23[arg3] < tbl23[arg4]
 					end)
 
-					local n2 = #BossTracker.Mobs + 0 - -1
-					local n3 = bringCount + 1 + 0
-					local n4 = -1
-
-					while true do
-						local v = n2
-
-						if not (n2 + n4 >= n3) then
-							break
-						end
-
-						n2 += n4
-						BossTracker.Mobs[v + n4] = nil
+					while #BossTracker.Mobs > bringCount do
+						table.remove(BossTracker.Mobs)
 					end
 				end
 
@@ -20822,176 +21085,111 @@ then
 					return nil
 				end
 
+				BossTracker.DestroyMovers = function(state)
+					if type(state) ~= "table" then return end
+					for _, key in ipairs({ "Velocity", "Position" }) do
+						local mover = state[key]
+						if mover then pcall(mover.Destroy, mover) end
+						state[key] = nil
+					end
+				end
+
+				BossTracker.Restore = function(mob, state, restorePivot)
+					if not state then return end
+					BossTracker.DestroyMovers(state)
+					local humanoid = mob and mob:FindFirstChildOfClass("Humanoid")
+					local root = mob and mob:FindFirstChild("HumanoidRootPart")
+					if humanoid then
+						humanoid.WalkSpeed = state.Speed
+						if state.JumpPower ~= nil then humanoid.JumpPower = state.JumpPower end
+					end
+					if root and state.CanCollide ~= nil then root.CanCollide = state.CanCollide end
+					if restorePivot and mob and mob.Parent and root and state.Pivot and humanoid and humanoid.Health > 0 then
+						if BossTracker.Owns(root) then pcall(mob.PivotTo, mob, state.Pivot) end
+					end
+				end
+
 				BossTracker.Hold = function(arg, cFrame)
-					local v = BossTracker.Held[arg]
-					local humanoid, root
-
-					if v then
-						humanoid = v.Humanoid
-						root = v.Root
-						if humanoid.Health <= 0 then
-							return
-						end
-					else
-						local humanoid2 = arg:FindFirstChildOfClass("Humanoid")
-						local humanoidRootPart = arg:FindFirstChild("HumanoidRootPart")
-						if not humanoid2 then
-							return
-						end
-
-						if not humanoidRootPart then
-							return
-						end
-
-						local tbl23 = {
-							Humanoid = humanoid2,
-							Root = humanoidRootPart,
-							Speed = humanoid2.WalkSpeed,
-							Health = humanoid2.Health,
-							ChangedAt = os.clock(),
-							Frozen = false,
-						}
-
-						BossTracker.Held[arg] = tbl23
-						v = tbl23
-						humanoid = v.Humanoid
-						root = v.Root
-						if humanoid.Health <= 0 then
-							return
-						end
+					if not (arg and arg.Parent and typeof(cFrame) == "CFrame") then return end
+					local state = BossTracker.Held[arg]
+					local humanoid = state and state.Humanoid or arg:FindFirstChildOfClass("Humanoid")
+					local root = state and state.Root or arg:FindFirstChild("HumanoidRootPart")
+					if not (humanoid and root and root.Parent and humanoid.Health > 0) then
+						BossTracker.Held[arg] = nil
+						return
 					end
 
-					if root.Parent then
-						local now = os.clock()
-						local v23 = BossTracker.Owns(root)
+					if not state then
+						local ok, pivot = pcall(function() return arg:GetPivot() end)
+						state = {
+							Humanoid = humanoid,
+							Root = root,
+							Speed = humanoid.WalkSpeed,
+							JumpPower = humanoid.JumpPower,
+							CanCollide = root.CanCollide,
+							Pivot = ok and pivot or root.CFrame,
+							Health = humanoid.Health,
+							HealthAt = os.clock(),
+							Snapped = false,
+						}
+						BossTracker.Held[arg] = state
+					end
 
-						-- Ownership can disappear even when AntiSteal did not create a
-						-- Center. The old condition ignored that case and left the
-						-- humanoid frozen, which appeared as a ghost mob.
-						if v.Owned and not v23 then
-							local v24, v25, lost
-
-							if now - (v.LostAt or 0) < 5 then
-								local lost2 = v.Lost
-
-								if lost2 then
-									local v26 = v
-									v24 = humanoid
-									v25 = v26
-								else
-									local v26 = v
-									v24 = humanoid
-									v25 = v26
-									lost2 = 0
-								end
-
-								lost = lost2 + 1
-							else
-								local v26 = v
-								v24 = humanoid
-								v25 = v26
-								lost = 1
-							end
-
-							v25.Lost = lost
-							v25.LostAt = now
-							local v26 = v24
-							v = v25
-							humanoid = v26
-						end
-
-						v.Owned = v23
-						local lost = v.Lost
-
-						if not v23 then
-							-- Stop freezing immediately when the server takes the root
-							-- back.  The server can then correct the model normally.
-							if v.Frozen then
-								humanoid.WalkSpeed = v.Speed
-								v.Frozen = false
-							end
-
-							-- Release immediately instead of keeping a server-owned mob
-							-- in Held while waiting for another ownership heartbeat.
-							BossTracker.Ghosts[arg] = now + 1.25
-							BossTracker.Held[arg] = nil
-							return
-						end
-
-						if lost and lost >= 3 then
-							BossTracker.Ghosts[arg] = now + 2
-							BossTracker.Held[arg] = nil
-							humanoid.WalkSpeed = v.Speed
-							v.Frozen = false
-							return
-						end
-
-						if v23 then
-							local flag5
-
-							if humanoid.Health == v.Health then
-								if now - BossTracker.CollectAt < 1 then
-									v.Health = humanoid.Health
-									v.ChangedAt = now
-									flag5 = now - v.ChangedAt > 4
-								elseif BossTracker.Center then
-									v.Health = humanoid.Health
-									v.ChangedAt = now
-									flag5 = now - v.ChangedAt > 4
-								elseif (root.Position - cFrame.Position).Magnitude > 12 then
-									v.Health = humanoid.Health
-									v.ChangedAt = now
-									flag5 = now - v.ChangedAt > 4
-								else
-									flag5 = now - v.ChangedAt > 4
-								end
-							else
-								v.Health = humanoid.Health
-								v.ChangedAt = now
-								flag5 = now - v.ChangedAt > 4
-							end
-
-							if flag5 then
-								BossTracker.Ghosts[arg] = now + 2
-								BossTracker.Held[arg] = nil
-								humanoid.WalkSpeed = v.Speed
-								v.Frozen = false
-								return
-							end
-
-							local v24
-
-							if v.Frozen then
-								v24 = root
-							else
-								v.Frozen = true
-								humanoid.WalkSpeed = 0
-								v24 = root
-							end
-
-							if (v24.Position - cFrame.Position).Magnitude < 1 then
-								return
-							end
-							v24.CFrame = cFrame
-							v24.AssemblyLinearVelocity = Vector3.zero
-							v24.AssemblyAngularVelocity = Vector3.zero
-							return
-						end
-
-						v.ChangedAt = now
+					local now = os.clock()
+					local owned = BossTracker.Owns(root)
+					if not owned then
+						BossTracker.Restore(arg, state, false)
+						BossTracker.Ghosts[arg] = now + 1.5
+						BossTracker.Held[arg] = nil
 						return
+					end
+
+					if humanoid.Health ~= state.Health then
+						state.Health = humanoid.Health
+						state.HealthAt = now
+					elseif now - (state.HealthAt or now) > 4 then
+						BossTracker.Restore(arg, state, true)
+						BossTracker.Ghosts[arg] = now + 2
+						BossTracker.Held[arg] = nil
+						return
+					end
+
+					humanoid.WalkSpeed = 0
+					humanoid.JumpPower = 0
+					local velocity = state.Velocity
+					if not (velocity and velocity.Parent == root) then
+						velocity = Instance.new("BodyVelocity")
+						velocity.Name = "AZBringVelocity"
+						velocity.MaxForce = Vector3.new(100000, 100000, 100000)
+						velocity.P = 1250
+						velocity.Velocity = Vector3.zero
+						velocity.Parent = root
+						state.Velocity = velocity
+					end
+					local position = state.Position
+					if not (position and position.Parent == root) then
+						position = Instance.new("BodyPosition")
+						position.Name = "AZBringPosition"
+						position.MaxForce = Vector3.new(100000, 100000, 100000)
+						position.P = 1250
+						position.D = 50
+						position.Parent = root
+						state.Position = position
+					end
+					position.Position = cFrame.Position
+					root.AssemblyLinearVelocity = Vector3.zero
+					root.AssemblyAngularVelocity = Vector3.zero
+					root.CanCollide = false
+					if not state.Snapped and (root.Position - cFrame.Position).Magnitude > 18 then
+						state.Snapped = true
+						root.CFrame = cFrame
 					end
 				end
 
 				BossTracker.Release = function()
-					for k, v in BossTracker.Held do
-						local humanoid = k:FindFirstChildOfClass("Humanoid")
-
-						if humanoid then
-							humanoid.WalkSpeed = v.Speed
-						end
+					for mob, state in pairs(BossTracker.Held) do
+						BossTracker.Restore(mob, state, true)
 					end
-
 					table.clear(BossTracker.Held)
 					BossTracker.Mobs = {}
 					BossTracker.Center = nil
@@ -63462,16 +63660,19 @@ then
 				end
 
 				Leviathan.FrozenUp = function()
-					return v4._WorldOrigin.Locations:FindFirstChild("Frozen Dimension") ~= nil
-						or v4.Map:FindFirstChild("LeviathanGate") ~= nil
+					local origin = v4:FindFirstChild("_WorldOrigin")
+					local locations = origin and origin:FindFirstChild("Locations")
+					local map = v4:FindFirstChild("Map")
+					return locations and locations:FindFirstChild("Frozen Dimension") ~= nil
+						or map and map:FindFirstChild("LeviathanGate") ~= nil
 				end
 
 				Leviathan.Watcher = function()
 					local tbl39 = {}
-					local npCs = v4.NPCs
-					local npCs2 = game:GetService("ReplicatedStorage").NPCs
-					tbl39[1] = npCs
-					tbl39[2] = npCs2
+					local npCs = v4:FindFirstChild("NPCs")
+					local npCs2 = game:GetService("ReplicatedStorage"):FindFirstChild("NPCs")
+					if npCs then table.insert(tbl39, npCs) end
+					if npCs2 then table.insert(tbl39, npCs2) end
 
 					for _, v18 in tbl39 do
 						local frozenWatcher = v18:FindFirstChild("Frozen Watcher")
@@ -63803,7 +64004,8 @@ then
 					if v16 then
 						return Leviathan.LeviathanFight(arg, v16)
 					end
-					local frozenHeart = v4.Map:FindFirstChild("FrozenHeart")
+					local map = v4:FindFirstChild("Map")
+					local frozenHeart = map and map:FindFirstChild("FrozenHeart")
 					if frozenHeart then
 							if Leviathan.LeviSettings.AutoFireHeart then
 								return Leviathan.Harpoon(arg, frozenHeart)
@@ -63839,7 +64041,8 @@ then
 				end
 
 				Leviathan.PrehistoricLock = function()
-					local prehistoricIsland = v4.Map:FindFirstChild("PrehistoricIsland")
+					local map = v4:FindFirstChild("Map")
+					local prehistoricIsland = map and map:FindFirstChild("PrehistoricIsland")
 					local flag3 = Leviathan.Started == true
 					local flag4
 
@@ -63853,7 +64056,8 @@ then
 				end
 
 				Leviathan.LeviathanUp = function()
-					if not Leviathan.LeviathanTarget() and not v4.Map:FindFirstChild("FrozenHeart") then
+					local map = v4:FindFirstChild("Map")
+					if not Leviathan.LeviathanTarget() and not (map and map:FindFirstChild("FrozenHeart")) then
 						if os.clock() - (HubCore.LeviSeenAt or 0) < 30 then
 							return 100
 						end
@@ -63865,7 +64069,10 @@ then
 				end
 
 				Leviathan.Gate = function()
-					local leviathanGate = v4.Map:FindFirstChild("LeviathanGate")
+					local map = v4:FindFirstChild("Map")
+					local origin = v4:FindFirstChild("_WorldOrigin")
+					local locations = origin and origin:FindFirstChild("Locations")
+					local leviathanGate = map and map:FindFirstChild("LeviathanGate")
 					local frozenDimension
 
 					if leviathanGate then
@@ -63878,7 +64085,7 @@ then
 							basePart = leviathanGate:FindFirstChildWhichIsA("BasePart", true)
 
 							if not basePart then
-								frozenDimension = v4._WorldOrigin.Locations:FindFirstChild("Frozen Dimension")
+								frozenDimension = locations and locations:FindFirstChild("Frozen Dimension")
 								frozenDimension = frozenDimension and frozenDimension.Position
 								return frozenDimension
 							end
@@ -63887,7 +64094,7 @@ then
 						return basePart.Position
 					end
 
-					frozenDimension = v4._WorldOrigin.Locations:FindFirstChild("Frozen Dimension")
+					frozenDimension = locations and locations:FindFirstChild("Frozen Dimension")
 					return frozenDimension and frozenDimension.Position
 				end
 
@@ -91834,7 +92041,7 @@ then
 				local andepzaiLoader = getgenv().andepzaiLoader
 
 				if type(andepzaiLoader) == "string" then
-					local chunk = loadstring(andepzaiLoader)
+					local chunk = loadstring(andepzaiLoader, "=andepzai_loader")
 					if chunk then
 						return chunk
 					end
@@ -91858,7 +92065,7 @@ then
 					local v19 = result
 
 					if type(v19) == "string" then
-						chunk = loadstring(v19) or nil
+						chunk = loadstring(v19, "=andepzai_file") or nil
 					else
 						chunk = nil
 						return chunk
@@ -91922,12 +92129,17 @@ then
 					end
 
 					local chunk = BannerHttp.Fetch(v19)
-					chunk = chunk and loadstring(chunk)
+					chunk = chunk and loadstring(chunk, "=andepzai_command")
 					if not chunk then
 						return
 					end
 
-					task.spawn(chunk)
+					task.spawn(function()
+						local ok,err=pcall(chunk)
+						if not ok then
+							log("[RemoteReload] "..tostring(err))
+						end
+					end)
 					return
 				end
 			end
@@ -92027,8 +92239,14 @@ then
 			end)
 
 			AnnouncementPoll.Load()
-			task.spawn(BannerHttp.Loop, AnnouncementPoll.Poll)
-			task.spawn(BannerHttp.Loop, RemoteReload.Poll)
+			-- Network-driven command execution is opt-in. Anonymous remote chunks
+			-- were producing untraceable Line 1/nil-call errors in some Delta builds.
+			-- Local UI and farming remain independent from this optional service.
+			local ENABLE_REMOTE_COMMANDS = genv.__AZ_EnableRemoteCommands == true
+			if ENABLE_REMOTE_COMMANDS then
+				task.spawn(BannerHttp.Loop, AnnouncementPoll.Poll)
+				task.spawn(BannerHttp.Loop, RemoteReload.Poll)
+			end
 		end
 
 		-- Christmas 2026: event automation backed by the current Sea 3 remotes.
@@ -94158,8 +94376,112 @@ local fastAttackOk,fastAttackErr=xpcall(function()
     end
 
     local nextFarmBringAt = 0
+    local fallbackBringState = setmetatable({}, { __mode = "k" })
+    local fallbackBringGhostUntil = setmetatable({}, { __mode = "k" })
+    local function releaseFallbackMob(mob, markGhost)
+        local state = fallbackBringState[mob]
+        if not state then return end
+        for _, key in ipairs({ "Velocity", "Position" }) do
+            local mover = state[key]
+            if mover then pcall(mover.Destroy, mover) end
+            state[key] = nil
+        end
+        local hum = mob and mob:FindFirstChildOfClass("Humanoid")
+        local hrp = mob and mob:FindFirstChild("HumanoidRootPart")
+        if hum then
+            hum.WalkSpeed = state.Speed
+            if state.JumpPower ~= nil then hum.JumpPower = state.JumpPower end
+        end
+        if hrp then
+            if state.CanCollide ~= nil then hrp.CanCollide = state.CanCollide end
+            if state.Pivot and hum and hum.Health > 0 then
+                local owns = true
+                if type(isnetworkowner) == "function" then
+                    local ok, result = pcall(isnetworkowner, hrp)
+                    owns = not ok or result == true
+                end
+                if owns then pcall(mob.PivotTo, mob, state.Pivot) end
+            end
+        end
+        if markGhost then fallbackBringGhostUntil[mob] = os.clock() + 1.5 end
+        fallbackBringState[mob] = nil
+    end
+    local function releaseAllFallbackMobs()
+        for mob in pairs(fallbackBringState) do releaseFallbackMob(mob, false) end
+    end
+    Runtime.CleanupManager:OnCleanup(releaseAllFallbackMobs)
+    local function holdFallbackMob(mob, target)
+        if not (mob and mob.Parent and typeof(target) == "CFrame") then return false end
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        local hrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
+        if not (hum and hrp and hum.Health > 0) then return false end
+        local now = os.clock()
+        if (fallbackBringGhostUntil[mob] or 0) > now then return false end
+        local owns = true
+        if type(isnetworkowner) == "function" then
+            local ok, result = pcall(isnetworkowner, hrp)
+            owns = not ok or result == true
+        end
+        if not owns then
+            releaseFallbackMob(mob, true)
+            return false
+        end
+        local state = fallbackBringState[mob]
+        if not state then
+            local ok, pivot = pcall(function() return mob:GetPivot() end)
+            state = {
+                Pivot = ok and pivot or hrp.CFrame,
+                Speed = hum.WalkSpeed,
+                JumpPower = hum.JumpPower,
+                CanCollide = hrp.CanCollide,
+                Health = hum.Health,
+                HealthAt = now,
+                Snapped = false,
+            }
+            fallbackBringState[mob] = state
+        elseif hum.Health ~= state.Health then
+            state.Health, state.HealthAt = hum.Health, now
+        elseif now - (state.HealthAt or now) > 4 then
+            releaseFallbackMob(mob, true)
+            return false
+        end
+        hum.WalkSpeed, hum.JumpPower = 0, 0
+        local velocity = state.Velocity
+        if not (velocity and velocity.Parent == hrp) then
+            velocity = Instance.new("BodyVelocity")
+            velocity.Name = "AZBringVelocity"
+            velocity.MaxForce = Vector3.new(100000, 100000, 100000)
+            velocity.P = 1250
+            velocity.Velocity = Vector3.zero
+            velocity.Parent = hrp
+            state.Velocity = velocity
+        end
+        local position = state.Position
+        if not (position and position.Parent == hrp) then
+            position = Instance.new("BodyPosition")
+            position.Name = "AZBringPosition"
+            position.MaxForce = Vector3.new(100000, 100000, 100000)
+            position.P = 1250
+            position.D = 50
+            position.Parent = hrp
+            state.Position = position
+        end
+        position.Position = target.Position
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        hrp.CanCollide = false
+        if not state.Snapped and (hrp.Position - target.Position).Magnitude > 18 then
+            state.Snapped = true
+            hrp.CFrame = target.CFrame
+        end
+        return true
+    end
     local function bringFarmTargets(list, root)
-        if not farmCombatOn() or type(list) ~= "table" or #list < 1 or not root then return end
+        if not farmCombatOn() then
+            releaseAllFallbackMobs()
+            return
+        end
+        if type(list) ~= "table" or #list < 1 or not root then return end
         local now = os.clock()
         if now < nextFarmBringAt then return end
         nextFarmBringAt = now + 0.08
@@ -94178,7 +94500,8 @@ local fastAttackOk,fastAttackErr=xpcall(function()
             tracker = type(legacyEnv) == "table" and rawget(legacyEnv, "BossTracker") or nil
         end
         if type(tracker) == "table" and type(tracker.Step) == "function" then
-            pcall(tracker.Step, CFrame.new(center), anchor.Name)
+            local ok = pcall(tracker.Step, CFrame.new(center), anchor.Name)
+            if ok then return end
         end
 
         local sameName = tostring(anchor.Name)
@@ -94192,24 +94515,11 @@ local fastAttackOk,fastAttackErr=xpcall(function()
                 local hum = mob:FindFirstChildOfClass("Humanoid")
                 local hrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
                 if hum and hum.Health > 0 and hrp then
-                    local owned = true
-                    if type(isnetworkowner) == "function" then
-                        local ok, result = pcall(isnetworkowner, hrp)
-                        -- A missing/blocked ownership probe must not disable
-                        -- bringing altogether.  The reference worker treats
-                        -- an unavailable probe as "let the server decide".
-                        owned = not ok or result == true
-                    end
-                    if owned then
-                        index += 1
-                        local slot = index - 1
-                        local offset = Vector3.new((slot % 10) * 2, 0, math.floor(slot / 10) * 2)
-                        pcall(function()
-                            hrp.CFrame = CFrame.new(center + offset)
-                            hrp.AssemblyLinearVelocity = Vector3.zero
-                            hrp.AssemblyAngularVelocity = Vector3.zero
-                            hrp.CanCollide = false
-                        end)
+                    index += 1
+                    local slot = index - 1
+                    local offset = CFrame.new((slot % 10) * 2, 0, math.floor(slot / 10) * 2)
+                    if not holdFallbackMob(mob, CFrame.new(center) * offset) then
+                        index -= 1
                     end
                 end
             end
