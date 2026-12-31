@@ -70,10 +70,12 @@ local function AZEnsureExecutorCompat()
     if type(getupvalues)~="function" then getupvalues=function() return {} end end
     if type(gethui)~="function" then
         gethui=function()
-            local ok,coreGui=pcall(function() return game:GetService("CoreGui") end)
-            if ok and coreGui then return coreGui end
             local players=game:GetService("Players")
-            return players.LocalPlayer and players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+            local player=players.LocalPlayer
+            local playerGui=player and (player:FindFirstChildOfClass("PlayerGui") or player:FindFirstChild("PlayerGui"))
+            if playerGui then return playerGui end
+            local ok,coreGui=pcall(function() return game:GetService("CoreGui") end)
+            if ok then return coreGui end
         end
     end
     local reqFn=(type(request)=="function" and request)
