@@ -75,6 +75,53 @@ local function AZGetOperationManager()
     if not ok or type(renv)~="table" or type(renv._G)~="table" then return nil end
     return renv._G.OM
 end
+-- Guard background callbacks so one optional feature cannot abort the loader.
+-- Delta often reports an uncaught callback as an anonymous Script/Line 1
+-- error, which hides the actual failing feature.
+local azExecutorTask=task
+local azExecutorSpawn=type(azExecutorTask)=="table" and azExecutorTask.spawn
+local azExecutorDefer=type(azExecutorTask)=="table" and azExecutorTask.defer
+local azExecutorDelay=type(azExecutorTask)=="table" and azExecutorTask.delay
+local azPack=table.pack or function(...)
+    return {n=select("#",...),...}
+end
+local azUnpack=table.unpack or unpack
+local function AZBackgroundError(err)
+    local message=tostring(err)
+    local ok,trace=pcall(function()
+        return type(debug)=="table" and type(debug.traceback)=="function" and debug.traceback("",3) or ""
+    end)
+    if ok and type(trace)=="string" and trace~="" then message=message.."\n"..trace end
+    pcall(warn,"[Andepzai 1.4][SafeTask] "..message)
+end
+local function AZRunBackground(callback,args)
+    if type(callback)~="function" then
+        pcall(warn,"[Andepzai 1.4][SafeTask] skipped non-callable callback: "..tostring(callback))
+        return
+    end
+    local ok,err=xpcall(function()
+        return callback(azUnpack(args,1,args.n))
+    end,function(value) return value end)
+    if not ok then AZBackgroundError(err) end
+end
+local function AZSafeSpawn(callback,...)
+    if type(azExecutorSpawn)~="function" then return nil end
+    local args=azPack(...)
+    return azExecutorSpawn(function() AZRunBackground(callback,args) end)
+end
+local function AZSafeDefer(callback,...)
+    if type(azExecutorDefer)=="function" then
+        local args=azPack(...)
+        return azExecutorDefer(function() AZRunBackground(callback,args) end)
+    end
+    return AZSafeSpawn(callback,...)
+end
+local function AZSafeDelay(seconds,callback,...)
+    if type(azExecutorDelay)~="function" then return nil end
+    local args=azPack(...)
+    return azExecutorDelay(seconds,function() AZRunBackground(callback,args) end)
+end
+local task=setmetatable({spawn=AZSafeSpawn,defer=AZSafeDefer,delay=AZSafeDelay},{__index=azExecutorTask})
 -- Keep the old stable replacement order: capture the previous instance first,
 -- destroy its window/cleanup hook, then publish the new runtime flags. Calling
 -- cleanup before reading __ANDEPZAI_LOADED could erase the marker and leave a
@@ -5176,6 +5223,7 @@ do
             end})
             env.getgenv=function() return bg end
             env._G=bg
+            env.task=task
             env.t=LP;env.LocalPlayer=LP;env.Players=Players;env.HttpService=HttpService
             env.LPH_ATTRIBUTES=function(...) return ... end
             env.VM=function(...) return ... end
