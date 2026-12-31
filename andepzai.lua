@@ -4,6 +4,10 @@
 
 
 
+local function AZMain()
+-- RealKid keeps its whole bootstrap behind one traced entrypoint. The hub
+-- also has a legacy chunk, so a synchronous feature error must be reported
+-- once instead of aborting the anonymous Delta loader at Line 1.
 -- Some Delta builds expose a temporary/non-callable getgenv while the chunk is
 -- being injected. Resolve it once and keep a local safe getter for the whole
 -- chunk; a later direct getgenv() must not abort the loader.
@@ -5224,6 +5228,7 @@ do
             env.getgenv=function() return bg end
             env._G=bg
             env.task=task
+            env.__AZ_Task=task
             env.t=LP;env.LocalPlayer=LP;env.Players=Players;env.HttpService=HttpService
             env.LPH_ATTRIBUTES=function(...) return ... end
             env.VM=function(...) return ... end
@@ -17062,7 +17067,12 @@ a.CreateToggle({ Title = "Boost Fps", Desc = nil, Default = Settings["Boost Fps"
 end)
 end)
 ]=====]
-            local fn,err=loadstring(CHUNK,"=extra_port")
+            -- Give the legacy chunk a lexical task binding. This still works
+            -- on Delta builds without setfenv, where an env table alone does
+            -- not replace the global task used by functions created inside
+            -- the chunk.
+            local legacyChunk="local task=__AZ_Task\n"..CHUNK
+            local fn,err=loadstring(legacyChunk,"=extra_port")
             if not fn then
                 warn("[Andepzai 1.4] extra port did not compile: "..tostring(err))
                 STATE.ExtraPortDone=true
@@ -94661,4 +94671,17 @@ end)
 local azFlush=type(azFlushEnv)=="table" and azFlushEnv.__AZ_ZFlush
 if type(azFlush)=="function" then
     pcall(azFlush)
+end
+end
+
+local azMainOk,azMainErr=xpcall(AZMain,function(err)
+    local ok,trace=pcall(function()
+        return type(debug)=="table" and type(debug.traceback)=="function" and debug.traceback("",2) or ""
+    end)
+    local message=tostring(err)
+    if ok and type(trace)=="string" and trace~="" then message=message.."\n"..trace end
+    return message
+end)
+if not azMainOk then
+    pcall(warn,"[Andepzai 1.4] bootstrap stopped safely:\n"..tostring(azMainErr))
 end
