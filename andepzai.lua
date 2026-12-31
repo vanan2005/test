@@ -23,6 +23,13 @@ if azGetgenvOk and type(azGetgenvValue)=="table" then
     genv=azGetgenvValue
 end
 local getgenv=function() return genv end
+local azNativeLoadstring=loadstring
+local function AZCompile(source,chunkName)
+    if type(azNativeLoadstring)~="function" then return nil,"loadstring unavailable" end
+    local ok,fn,err=pcall(azNativeLoadstring,source,chunkName)
+    if not ok then return nil,fn end
+    return fn,err
+end
 -- RealKid initializes executor compatibility before constructing its UI.  Do
 -- the same here so a missing optional executor API cannot abort the bootstrap
 -- or turn a feature callback into an unhandled "nil value" call.
@@ -266,6 +273,7 @@ local function buildAutoLoadSource()
     return nil
 end
 local function queueAutoLoad()
+    if type(azNativeLoadstring)~="function" then return false,"loadstring unavailable" end
     local queue=genv.queue_on_teleport or genv.queueonteleport or genv.request_queue_on_teleport
     if not queue and type(genv.syn)=="table" then queue=genv.syn.queue_on_teleport end
     if not queue and type(genv.fluxus)=="table" then queue=genv.fluxus.queue_on_teleport end
@@ -1565,7 +1573,7 @@ Runtime.DependencyValidator:Register("UserInputService",true,"game:GetService(Us
 Runtime.DependencyValidator:Register("TweenService",true,"game:GetService(TweenService)",function() return Tween~=nil end)
 Runtime.DependencyValidator:Register("HttpService",true,"game:GetService(HttpService)",function() return HttpService~=nil end)
 Runtime.DependencyValidator:Register("TeleportService",true,"game:GetService(TeleportService)",function() return TeleportService~=nil end)
-Runtime.DependencyValidator:Register("loadstring",false,"executor API",function() return type(loadstring)=="function" end)
+Runtime.DependencyValidator:Register("loadstring",false,"executor API",function() return type(azNativeLoadstring)=="function" end)
 Runtime.DependencyValidator:Register("readfile",false,"executor API",function() return type(readfile)=="function" end)
 Runtime.DependencyValidator:Register("writefile",false,"executor API",function() return type(writefile)=="function" end)
 Runtime.DependencyValidator:Register("fireproximityprompt",false,"executor API",function() return type(fireproximityprompt)=="function" end)
@@ -5211,8 +5219,11 @@ do
             -- Delta builds differ: some expose loadstring but not setfenv.
             -- The old hard assert stopped the whole legacy port in that case,
             -- leaving the modern window visible but all old actions dead.
-            if type(loadstring)~="function" then
-                error("loadstring missing in this executor")
+            if type(azNativeLoadstring)~="function" then
+                realGenv.__AZ_LegacyUnsupported="loadstring unavailable"
+                STATE.ExtraPortDone=true
+                pcall(warn,"[Andepzai 1.4] legacy port skipped: loadstring unavailable")
+                return
             end
             local sandboxed=type(setfenv)=="function"
             local base=(type(getfenv)=="function" and getfenv()) or realGenv
@@ -17072,7 +17083,7 @@ end)
             -- not replace the global task used by functions created inside
             -- the chunk.
             local legacyChunk="local task=__AZ_Task\n"..CHUNK
-            local fn,err=loadstring(legacyChunk,"=extra_port")
+            local fn,err=AZCompile(legacyChunk,"=extra_port")
             if not fn then
                 warn("[Andepzai 1.4] extra port did not compile: "..tostring(err))
                 STATE.ExtraPortDone=true
@@ -92108,7 +92119,7 @@ then
 				local andepzaiLoader = getgenv().andepzaiLoader
 
 				if type(andepzaiLoader) == "string" then
-					local chunk = loadstring(andepzaiLoader, "=andepzai_loader")
+                    local chunk = AZCompile(andepzaiLoader, "=andepzai_loader")
 					if chunk then
 						return chunk
 					end
@@ -92132,7 +92143,7 @@ then
 					local v19 = result
 
 					if type(v19) == "string" then
-						chunk = loadstring(v19, "=andepzai_file") or nil
+                        chunk = AZCompile(v19, "=andepzai_file") or nil
 					else
 						chunk = nil
 						return chunk
@@ -92196,7 +92207,7 @@ then
 					end
 
 					local chunk = BannerHttp.Fetch(v19)
-					chunk = chunk and loadstring(chunk, "=andepzai_command")
+                    chunk = chunk and AZCompile(chunk, "=andepzai_command")
 					if not chunk then
 						return
 					end
