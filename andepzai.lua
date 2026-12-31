@@ -4,10 +4,6 @@
 
 
 
-local function AZMain()
--- RealKid keeps its whole bootstrap behind one traced entrypoint. The hub
--- also has a legacy chunk, so a synchronous feature error must be reported
--- once instead of aborting the anonymous Delta loader at Line 1.
 -- Some Delta builds expose a temporary/non-callable getgenv while the chunk is
 -- being injected. Resolve it once and keep a local safe getter for the whole
 -- chunk; a later direct getgenv() must not abort the loader.
@@ -29,6 +25,16 @@ local function AZCompile(source,chunkName)
     local ok,fn,err=pcall(azNativeLoadstring,source,chunkName)
     if not ok then return nil,fn end
     return fn,err
+end
+if type(genv.BackupTween)~="function" then
+    local function azBackupTweenFallback(...)
+        local move=genv.__AZ_MoveTo or genv.toTarget
+        if type(move)=="function" and move~=azBackupTweenFallback then
+            return move(...)
+        end
+        return false
+    end
+    genv.BackupTween=azBackupTweenFallback
 end
 -- RealKid initializes executor compatibility before constructing its UI.  Do
 -- the same here so a missing optional executor API cannot abort the bootstrap
@@ -89,50 +95,6 @@ end
 -- Guard background callbacks so one optional feature cannot abort the loader.
 -- Delta often reports an uncaught callback as an anonymous Script/Line 1
 -- error, which hides the actual failing feature.
-local azExecutorTask=task
-local azExecutorSpawn=type(azExecutorTask)=="table" and azExecutorTask.spawn
-local azExecutorDefer=type(azExecutorTask)=="table" and azExecutorTask.defer
-local azExecutorDelay=type(azExecutorTask)=="table" and azExecutorTask.delay
-local azPack=table.pack or function(...)
-    return {n=select("#",...),...}
-end
-local azUnpack=table.unpack or unpack
-local function AZBackgroundError(err)
-    local message=tostring(err)
-    local ok,trace=pcall(function()
-        return type(debug)=="table" and type(debug.traceback)=="function" and debug.traceback("",3) or ""
-    end)
-    if ok and type(trace)=="string" and trace~="" then message=message.."\n"..trace end
-    pcall(warn,"[Andepzai 1.4][SafeTask] "..message)
-end
-local function AZRunBackground(callback,args)
-    if type(callback)~="function" then
-        pcall(warn,"[Andepzai 1.4][SafeTask] skipped non-callable callback: "..tostring(callback))
-        return
-    end
-    local ok,err=xpcall(function()
-        return callback(azUnpack(args,1,args.n))
-    end,function(value) return value end)
-    if not ok then AZBackgroundError(err) end
-end
-local function AZSafeSpawn(callback,...)
-    if type(azExecutorSpawn)~="function" then return nil end
-    local args=azPack(...)
-    return azExecutorSpawn(function() AZRunBackground(callback,args) end)
-end
-local function AZSafeDefer(callback,...)
-    if type(azExecutorDefer)=="function" then
-        local args=azPack(...)
-        return azExecutorDefer(function() AZRunBackground(callback,args) end)
-    end
-    return AZSafeSpawn(callback,...)
-end
-local function AZSafeDelay(seconds,callback,...)
-    if type(azExecutorDelay)~="function" then return nil end
-    local args=azPack(...)
-    return azExecutorDelay(seconds,function() AZRunBackground(callback,args) end)
-end
-local task=setmetatable({spawn=AZSafeSpawn,defer=AZSafeDefer,delay=AZSafeDelay},{__index=azExecutorTask})
 -- Keep the old stable replacement order: capture the previous instance first,
 -- destroy its window/cleanup hook, then publish the new runtime flags. Calling
 -- cleanup before reading __ANDEPZAI_LOADED could erase the marker and leave a
@@ -5239,7 +5201,6 @@ do
             env.getgenv=function() return bg end
             env._G=bg
             env.task=task
-            env.__AZ_Task=task
             env.t=LP;env.LocalPlayer=LP;env.Players=Players;env.HttpService=HttpService
             env.LPH_ATTRIBUTES=function(...) return ... end
             env.VM=function(...) return ... end
@@ -7320,6 +7281,16 @@ function toTarget(P, e)
 end
 end)
 pcall(function()
+    local move=toTarget
+    if type(move)=="function" then
+        genv.toTarget=move
+        genv.__AZ_MoveTo=move
+        if type(genv.BackupTween)~="function" then
+            genv.BackupTween=move
+        end
+    end
+end)
+pcall(function()
 function equiptool(g)
     local player = t
     local character = player and player.Character
@@ -7377,6 +7348,10 @@ function NameWeapon(g, G)
     local backpack = t and (t:FindFirstChildOfClass("Backpack") or t:FindFirstChild("Backpack"))
     return m(backpack) or m(t and t.Character)
 end
+end)
+pcall(function()
+    if type(equiptool)=="function" then genv.equiptool=equiptool end
+    if type(NameWeapon)=="function" then genv.NameWeapon=NameWeapon end
 end)
 
 -- Weapon selection is an action, not just a saved value.  Keep a small bridge
@@ -17078,12 +17053,7 @@ a.CreateToggle({ Title = "Boost Fps", Desc = nil, Default = Settings["Boost Fps"
 end)
 end)
 ]=====]
-            -- Give the legacy chunk a lexical task binding. This still works
-            -- on Delta builds without setfenv, where an env table alone does
-            -- not replace the global task used by functions created inside
-            -- the chunk.
-            local legacyChunk="local task=__AZ_Task\n"..CHUNK
-            local fn,err=AZCompile(legacyChunk,"=extra_port")
+            local fn,err=AZCompile(CHUNK,"=extra_port")
             if not fn then
                 warn("[Andepzai 1.4] extra port did not compile: "..tostring(err))
                 STATE.ExtraPortDone=true
@@ -94682,17 +94652,4 @@ end)
 local azFlush=type(azFlushEnv)=="table" and azFlushEnv.__AZ_ZFlush
 if type(azFlush)=="function" then
     pcall(azFlush)
-end
-end
-
-local azMainOk,azMainErr=xpcall(AZMain,function(err)
-    local ok,trace=pcall(function()
-        return type(debug)=="table" and type(debug.traceback)=="function" and debug.traceback("",2) or ""
-    end)
-    local message=tostring(err)
-    if ok and type(trace)=="string" and trace~="" then message=message.."\n"..trace end
-    return message
-end)
-if not azMainOk then
-    pcall(warn,"[Andepzai 1.4] bootstrap stopped safely:\n"..tostring(azMainErr))
 end
