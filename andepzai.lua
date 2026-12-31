@@ -44,6 +44,10 @@ local function AZEnsureExecutorCompat()
     if type(firesignal)~="function" then firesignal=function() end end
     if type(fireproximityprompt)~="function" then fireproximityprompt=function() end end
     if type(firetouchinterest)~="function" then firetouchinterest=function() end end
+    -- Delta does not expose fireclickdetector on every build. A few legacy
+    -- quest helpers call it directly, so keep those callbacks no-op instead
+    -- of raising "attempt to call a nil value".
+    if type(fireclickdetector)~="function" then fireclickdetector=function() return false end end
     if type(sethiddenproperty)~="function" then sethiddenproperty=function() return false end end
     if type(getconnections)~="function" then getconnections=function() return {} end end
     if type(getupvalues)~="function" then getupvalues=function() return {} end end
@@ -63,6 +67,14 @@ local function AZEnsureExecutorCompat()
     if type(request)~="function" and type(reqFn)=="function" then request=reqFn end
 end
 pcall(AZEnsureExecutorCompat)
+-- getrenv is optional on mobile executors. Return the game's OM only when
+-- the runtime exposes it; callers remain usable when it is unavailable.
+local function AZGetOperationManager()
+    if type(getrenv)~="function" then return nil end
+    local ok,renv=pcall(getrenv)
+    if not ok or type(renv)~="table" or type(renv._G)~="table" then return nil end
+    return renv._G.OM
+end
 -- Keep the old stable replacement order: capture the previous instance first,
 -- destroy its window/cleanup hook, then publish the new runtime flags. Calling
 -- cleanup before reading __ANDEPZAI_LOADED could erase the marker and leave a
@@ -57767,10 +57779,8 @@ then
 						task.spawn(andepzaiHub.Invoke, "Buso")
 					end
 
-					if getrenv then
-						local om = getrenv()._G.OM
-
-						if om and not om.active then
+					local om = AZGetOperationManager()
+					if om and not om.active then
 							om:setActive(true)
 							task.spawn(
 								pcall,
@@ -57779,7 +57789,6 @@ then
 								"Ken",
 								true
 							)
-						end
 					end
 
 					return
@@ -66231,7 +66240,7 @@ then
 						return
 					end
 
-					local om = getrenv()._G.OM
+					local om = AZGetOperationManager()
 
 					if not om then
 						return
