@@ -1874,6 +1874,13 @@ STATE.ControlBindings={}
 local function mk(class,props,parent)
     local node=Instance.new(class)
     for property,value in pairs(props or {}) do node[property]=value end
+    -- GuiButton.Active is not reliable across executor UI parents unless it is
+    -- set explicitly.  The UI is created in CoreGui/gethui/PlayerGui, so make
+    -- every button an actual input target instead of relying on the default.
+    if node:IsA("GuiButton") then
+        node.Active=true
+        node.Selectable=false
+    end
     node.Parent=parent
     return node
 end
@@ -2289,7 +2296,7 @@ end
 local function button(parent,text,w,h,fill,func)
     local b=mk("TextButton",{Text=text,AutoButtonColor=false,BackgroundColor3=fill or C.Row,
         TextColor3=C.Text,Font=Enum.Font.GothamBold,TextSize=12,
-        Size=UDim2.fromOffset(w or 100,h or 34),BorderSizePixel=0},parent)
+        Size=UDim2.fromOffset(w or 100,h or 34),BorderSizePixel=0,Active=true},parent)
     round(b,14);liquidSurface(b,"button")
     local bScale=mk("UIScale",{Scale=1},b)
     on(b,b.MouseEnter,function()
@@ -2407,7 +2414,7 @@ local grad=mk("UIGradient",{Offset=Vector2.new(-.8,0),Color=ColorSequence.new({
     ColorSequenceKeypoint.new(1,Color3.fromRGB(240,240,242))})},shine)
 table.insert(spectrumItems,grad)
 local header=mk("Frame",{Name="Header",BackgroundTransparency=1,
-    Position=UDim2.fromOffset(0,7),Size=UDim2.new(1,0,0,64)},win)
+    Position=UDim2.fromOffset(0,7),Size=UDim2.new(1,0,0,64),Active=true},win)
 local logo=mk("Frame",{BackgroundColor3=C.Row,Size=UDim2.fromOffset(42,42),
     Position=UDim2.fromOffset(17,9),BorderSizePixel=0},header)
 -- Keep the floating launcher, but remove the logo shown inside the opened window.
@@ -2455,7 +2462,7 @@ STATE.DrawerCloseIcon.Visible=false
 STATE.DrawerBtn.Name="MobilePages"
 STATE.DrawerBtn.Position=UDim2.new(1,-121,0,14)
 STATE.DrawerBtn.TextSize=20
-STATE.DrawerBtn.Visible=false
+STATE.DrawerBtn.Visible=compact
 if compact then
     brand.Size=UDim2.new(1,-194,0,29)
 end
@@ -2519,7 +2526,6 @@ local work=mk("Frame",{BackgroundTransparency=1,
     Position=UDim2.fromOffset(navW+22,119),
     Size=UDim2.new(1,-navW-36,1,compact and -178 or -170)},win)
 STATE.ShowMobileDrawer=function(show)
-    if true then return end
     STATE.MobileDrawer=not not show
     side.Visible=STATE.MobileDrawer
     work.Visible=not STATE.MobileDrawer
@@ -2537,10 +2543,10 @@ round(footer,13);liquidSurface(footer,"footer")
 local footText=txt(footer,"Andepzai 1.4  •  dark ui",10,C.Muted,Enum.Font.GothamMedium)
 footText.Position=UDim2.fromOffset(12,0);footText.Size=UDim2.new(1,-22,1,0)
 footText.TextWrapped=false;footText.TextTruncate=Enum.TextTruncate.AtEnd
-footText.Visible=true
+footText.Visible=not compact
 do
 local mobileDock=mk("Frame",{Name="ThumbNavDock",BackgroundTransparency=1,
-    Position=UDim2.fromOffset(4,2),Size=UDim2.new(1,-8,1,-4),Visible=false},footer)
+    Position=UDim2.fromOffset(4,2),Size=UDim2.new(1,-8,1,-4),Visible=compact},footer)
 local dockButtons={}
 local dockSpecs={
     {"levelfarm","Level Farm","farm"},{"sea","Sea Events","sea"},
@@ -2878,7 +2884,7 @@ local function toggle(s,name,key,description)
     tip(row,name,description,76,"check")
     local track=mk("TextButton",{Text="",BackgroundColor3=C.Glass,
         BorderSizePixel=0,Size=UDim2.fromOffset(47,25),Position=compact and UDim2.new(1,-59,1,-35) or UDim2.new(1,-59,.5,-12),
-        AutoButtonColor=false},row)
+        AutoButtonColor=false,Active=true},row)
     round(track,15)
     liquidSurface(track,"switch")
     stroke(track,C.Text,.81,1)
@@ -2908,6 +2914,7 @@ local function toggle(s,name,key,description)
     table.insert(STATE.ControlBindings[key],redraw)
     local hit=mk("TextButton",{Name="SwitchTouchTarget",Text="",AutoButtonColor=false,
         BackgroundTransparency=1,BorderSizePixel=0,
+        Active=true,Selectable=false,ZIndex=track.ZIndex+2,
         Size=compact and UDim2.fromScale(1,1) or UDim2.fromOffset(70,48),
         Position=compact and UDim2.fromOffset(0,0) or UDim2.new(1,-67,.5,-21)},row)
     on(hit,hit.Activated,function()
@@ -2927,7 +2934,7 @@ local function farmSwitch(s,name,mode,description)
     status.Visible=not compact
     local track=mk("TextButton",{Name="FarmModeToggle",Text="",AutoButtonColor=false,
         BackgroundColor3=C.White,BorderSizePixel=0,Size=UDim2.fromOffset(48,26),
-        Position=compact and UDim2.new(1,-60,1,-37) or UDim2.new(1,-60,.5,-13)},row)
+        Position=compact and UDim2.new(1,-60,1,-37) or UDim2.new(1,-60,.5,-13),Active=true},row)
     round(track,16);liquidSurface(track,"switch")
     stroke(track,C.White,.85,1)
     local dot=mk("Frame",{Name="ToggleKnob",BackgroundColor3=C.White,
@@ -2959,6 +2966,7 @@ local function farmSwitch(s,name,mode,description)
     end
     local hit=mk("TextButton",{Name="FarmSwitchTouchTarget",Text="",AutoButtonColor=false,
         BackgroundTransparency=1,BorderSizePixel=0,
+        Active=true,Selectable=false,ZIndex=track.ZIndex+2,
         Position=compact and UDim2.fromOffset(0,0) or UDim2.new(1,-72,.5,-23),
         Size=compact and UDim2.fromScale(1,1) or UDim2.fromOffset(74,50)},row)
     local function change()
@@ -3414,16 +3422,23 @@ end
 floating.Visible=Config.FloatingButton
 round(floating,14);stroke(floating,C.White,.7,1)
 local floatScale=mk("UIScale",{Scale=1},floating)
+local floatingDragInput
 on(floating,floating.InputBegan,function(input)
     if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
         STATE.FloatDrag.Dragging=true;STATE.FloatDrag.Moved=false
         STATE.FloatDrag.Input=input;STATE.FloatDrag.Start=floating.Position;STATE.FloatDrag.DownPos=input.Position
     end
 end)
+on(floating,floating.InputChanged,function(input)
+    if input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch then
+        floatingDragInput=input
+    end
+end)
 on(UIS,UIS.InputChanged,function(input)
     if not STATE.FloatDrag.Dragging or not STATE.FloatDrag.DownPos or not STATE.FloatDrag.Start then return end
     if input.UserInputType~=Enum.UserInputType.MouseMovement and
-       not (input.UserInputType==Enum.UserInputType.Touch and input==STATE.FloatDrag.Input) then return end
+       not (input.UserInputType==Enum.UserInputType.Touch and
+       (input==STATE.FloatDrag.Input or input==floatingDragInput)) then return end
     local delta=input.Position-STATE.FloatDrag.DownPos
     if delta.Magnitude>8 then STATE.FloatDrag.Moved=true end
     if not STATE.FloatDrag.Moved then return end
@@ -3436,8 +3451,11 @@ end)
 on(UIS,UIS.InputEnded,function(input)
     if STATE.FloatDrag.Dragging and (input==STATE.FloatDrag.Input or
         (STATE.FloatDrag.Input and STATE.FloatDrag.Input.UserInputType==Enum.UserInputType.MouseButton1 and
-        input.UserInputType==Enum.UserInputType.MouseButton1)) then
+        input.UserInputType==Enum.UserInputType.MouseButton1) or
+        (STATE.FloatDrag.Input and STATE.FloatDrag.Input.UserInputType==Enum.UserInputType.Touch and
+        input.UserInputType==Enum.UserInputType.Touch)) then
         STATE.FloatDrag.Dragging=false;STATE.FloatDrag.Input=nil
+        floatingDragInput=nil
         if STATE.FloatDrag.Moved then
             Config.FloatButtonX=floating.Position.X.Scale
             Config.FloatButtonY=floating.Position.Y.Scale
@@ -3522,15 +3540,21 @@ setWindowVisible=function(visible)
     floating.Visible=Config.FloatingButton or not visible
     if updateBackdrop then updateBackdrop() end
 end
-local dragging=false;local originPos;local winPos
+local dragging=false;local originPos;local winPos;local headerDragInput
 on(header,header.InputBegan,function(input)
     if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
         dragging=true;STATE.HeaderDragInput=input;originPos=input.Position;winPos=win.Position
     end
 end)
+on(header,header.InputChanged,function(input)
+    if input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch then
+        headerDragInput=input
+    end
+end)
 on(UIS,UIS.InputChanged,function(input)
     if dragging and (input.UserInputType==Enum.UserInputType.MouseMovement or
-        (input.UserInputType==Enum.UserInputType.Touch and input==STATE.HeaderDragInput)) then
+        (input.UserInputType==Enum.UserInputType.Touch and
+        (input==STATE.HeaderDragInput or input==headerDragInput))) then
         local delta=(input.Position-originPos)/math.max(.01,STATE.GuiScale.Scale)
         win.Position=UDim2.new(winPos.X.Scale,winPos.X.Offset+delta.X,winPos.Y.Scale,winPos.Y.Offset+delta.Y)
         shadow.Position=UDim2.new(win.Position.X.Scale,win.Position.X.Offset+8,win.Position.Y.Scale,win.Position.Y.Offset+10)
@@ -3538,7 +3562,11 @@ on(UIS,UIS.InputChanged,function(input)
     end
 end)
 on(UIS,UIS.InputEnded,function(input)
-    if input==STATE.HeaderDragInput then dragging=false;STATE.HeaderDragInput=nil end
+    if dragging and (input==STATE.HeaderDragInput or input.UserInputType==Enum.UserInputType.MouseButton1 or
+        (STATE.HeaderDragInput and STATE.HeaderDragInput.UserInputType==Enum.UserInputType.Touch and
+        input.UserInputType==Enum.UserInputType.Touch)) then
+        dragging=false;STATE.HeaderDragInput=nil;headerDragInput=nil
+    end
 end)
 on(miniBtn,miniBtn.Activated,function()
     setWindowVisible(false)

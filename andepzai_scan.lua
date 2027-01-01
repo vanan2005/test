@@ -59,6 +59,7 @@ local scanFileWriter=valueOf("writefile")
 local scanFileStatus="writefile unavailable"
 local scanClipboardStatus="not attempted"
 local scanUi={}
+local scanUiConnections={}
 local scanFinished=false
 local scanUiOk=false
 local scanUiMessage="not initialized"
@@ -112,6 +113,10 @@ local function createScanLabel(parent,name,position,size,text,color,textSize)
 end
 
 local function initializeScanUi()
+    for _,connection in ipairs(scanUiConnections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    scanUiConnections={}
     local ok,parent=pcall(resolveUiParent)
     if not ok or not parent then return false,"no UI parent" end
     local okCreate,gui=pcall(function()
@@ -131,7 +136,56 @@ local function initializeScanUi()
         frame.BackgroundColor3=Color3.fromRGB(18,22,30)
         frame.BackgroundTransparency=0.06
         frame.BorderSizePixel=0
+        frame.Active=true
         frame.Parent=screen
+
+        local userInputService=game:GetService("UserInputService")
+        local dragging=false
+        local dragStart
+        local startPosition
+        local dragInput
+        local function connect(signal,callback)
+            local okConnection,connection=pcall(function() return signal:Connect(callback) end)
+            if okConnection and connection then
+                scanUiConnections[#scanUiConnections+1]=connection
+            end
+        end
+        local function updateDrag(input)
+            if not dragging or not dragStart or not startPosition then return end
+            local delta=input.Position-dragStart
+            frame.Position=UDim2.new(startPosition.X.Scale,startPosition.X.Offset+delta.X,
+                startPosition.Y.Scale,startPosition.Y.Offset+delta.Y)
+        end
+        connect(frame.InputBegan,function(input)
+            if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+                dragging=true
+                dragStart=input.Position
+                startPosition=frame.Position
+                dragInput=input
+            end
+        end)
+        connect(frame.InputChanged,function(input)
+            if input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch then
+                dragInput=input
+            end
+        end)
+        connect(userInputService.InputChanged,function(input)
+            if dragging and (input.UserInputType==Enum.UserInputType.MouseMovement or input==dragInput) then
+                updateDrag(input)
+            end
+        end)
+        connect(userInputService.InputEnded,function(input)
+            if input==dragInput or input.UserInputType==Enum.UserInputType.MouseButton1 then
+                dragging=false
+                dragInput=nil
+            end
+        end)
+        connect(screen.Destroying,function()
+            for _,connection in ipairs(scanUiConnections) do
+                pcall(function() connection:Disconnect() end)
+            end
+            scanUiConnections={}
+        end)
 
         local corner=Instance.new("UICorner")
         corner.CornerRadius=UDim.new(0,8)
