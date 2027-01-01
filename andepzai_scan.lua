@@ -1,4 +1,35 @@
+-- Some executors expose bridge functions in the chunk environment without
+-- publishing the same value through _G or getgenv. Capture the direct values
+-- first so the scan does not turn an environment lookup difference into a
+-- false FAIL.
+local directApi={
+    getgenv=getgenv,
+    loadstring=loadstring,
+    setfenv=setfenv,
+    getfenv=getfenv,
+    identifyexecutor=identifyexecutor,
+    newcclosure=newcclosure,
+    request=request,
+    http_request=http_request,
+    queue_on_teleport=queue_on_teleport,
+    gethui=gethui,
+    readfile=readfile,
+    writefile=writefile,
+    isfile=isfile,
+    fireproximityprompt=fireproximityprompt,
+    firetouchinterest=firetouchinterest,
+    fireclickdetector=fireclickdetector,
+    getconnections=getconnections,
+    getrenv=getrenv,
+    makefolder=makefolder,
+    isfolder=isfolder,
+    setclipboard=setclipboard,
+    toclipboard=toclipboard,
+}
+
 local function valueOf(name)
+    local direct=directApi[name]
+    if direct~=nil then return direct end
     local ok,v=pcall(function() return _G[name] end)
     if ok and v~=nil then return v end
     local g=_G
@@ -11,9 +42,143 @@ local function valueOf(name)
     return ok and v or nil
 end
 
+local ScanConfig={
+    FolderName="AZ_SCAN_DATA",
+    FilePath="andepzai/az_scan.txt",
+    RuntimeSeconds=15,
+    MaxLines=4096,
+    MaxLineLength=8000,
+    MaxWorkspaceText=200000,
+    MaxFileText=1000000,
+}
+local scanLines={}
+local scanCounts={INFO=0,OK=0,FAIL=0,RUNTIME=0}
+local scanFolder
+local scanLogValue
+local scanFileWriter=valueOf("writefile")
+local scanFileStatus="writefile unavailable"
+local scanClipboardStatus="not attempted"
+local flushFile
+
+local function clipText(value,limit)
+    local text=tostring(value or "")
+    if #text<=limit then return text end
+    return string.sub(text,1,math.max(0,limit-32)).."\n...[truncated]"
+end
+
+local function setOwnedAttribute(instance,key,value)
+    pcall(function() instance:SetAttribute(key,value) end)
+end
+
+local function makeScanValue(parent,name,value)
+    local ok,instance=pcall(function()
+        local current=parent:FindFirstChild(name)
+        if current and current:IsA("StringValue") then return current end
+        if current then current:Destroy() end
+        local created=Instance.new("StringValue")
+        created.Name=name
+        created.Parent=parent
+        return created
+    end)
+    if not ok or not instance then return nil end
+    instance.Value=clipText(value,ScanConfig.MaxWorkspaceText)
+    setOwnedAttribute(instance,"AZ_SCAN_OWNER",true)
+    return instance
+end
+
+local function initializeWorkspaceData()
+    local ok,workspaceService=pcall(function() return game:GetService("Workspace") end)
+    if not ok or not workspaceService then return false,"Workspace unavailable" end
+    local okFolder,folder=pcall(function()
+        local current=workspaceService:FindFirstChild(ScanConfig.FolderName)
+        if current and not current:IsA("Folder") then
+            current:Destroy()
+            current=nil
+        end
+        if not current then
+            current=Instance.new("Folder")
+            current.Name=ScanConfig.FolderName
+            current.Parent=workspaceService
+        end
+        return current
+    end)
+    if not okFolder or not folder then return false,"cannot create Workspace."..ScanConfig.FolderName end
+    scanFolder=folder
+    for _,child in ipairs(folder:GetChildren()) do
+        local owned=false
+        pcall(function() owned=child:GetAttribute("AZ_SCAN_OWNER")==true end)
+        if owned then pcall(function() child:Destroy() end) end
+    end
+    makeScanValue(folder,"Metadata","Andepzai full scan; entries are StringValue children")
+    scanLogValue=makeScanValue(folder,"Log","")
+    return true,"Workspace."..ScanConfig.FolderName
+end
+
+local workspaceOk,workspaceMessage=initializeWorkspaceData()
+if workspaceOk then
+    scanFileStatus="pending"
+end
+
+local function prepareFileWriter()
+    if type(scanFileWriter)~="function" then return false,"writefile unavailable" end
+    local makefolderFn=valueOf("makefolder")
+    local isfolderFn=valueOf("isfolder")
+    if type(isfolderFn)=="function" then
+        local ok,exists=pcall(isfolderFn,"andepzai")
+        if ok and not exists and type(makefolderFn)=="function" then pcall(makefolderFn,"andepzai") end
+    elseif type(makefolderFn)=="function" then
+        pcall(makefolderFn,"andepzai")
+    end
+    return true,"ready"
+end
+
+local fileReady,fileMessage=prepareFileWriter()
+if fileReady then scanFileStatus="ready" else scanFileStatus=fileMessage end
+
+flushFile=function()
+    if not fileReady or type(scanFileWriter)~="function" then return false end
+    local content=table.concat(scanLines,"\n")
+    content=clipText(content,ScanConfig.MaxFileText)
+    local ok,err=pcall(scanFileWriter,ScanConfig.FilePath,content)
+    if ok then
+        scanFileStatus="written"
+        return true
+    end
+    scanFileStatus="write failed: "..tostring(err)
+    return false
+end
+
+local function copyToClipboard()
+    local copy=valueOf("setclipboard") or valueOf("toclipboard")
+    if type(copy)~="function" then
+        scanClipboardStatus="clipboard API unavailable"
+        return false
+    end
+    local ok,err=pcall(copy,clipText(table.concat(scanLines,"\n"),ScanConfig.MaxFileText))
+    if ok then
+        scanClipboardStatus="copied"
+        return true
+    end
+    scanClipboardStatus="copy failed: "..tostring(err)
+    return false
+end
+
 local function line(kind,name,value)
     local text="[AZ SCAN]["..kind.."] "..tostring(name)
     if value~=nil and tostring(value)~="" then text=text.." -> "..tostring(value) end
+    text=clipText(text,ScanConfig.MaxLineLength)
+    if #scanLines<ScanConfig.MaxLines then
+        scanLines[#scanLines+1]=text
+        scanCounts[kind]=(scanCounts[kind] or 0)+1
+        if scanFolder then
+            local entry=makeScanValue(scanFolder,string.format("Entry_%04d_%s",#scanLines,kind),text)
+            if entry then setOwnedAttribute(entry,"Kind",kind) end
+            if scanLogValue then scanLogValue.Value=clipText(table.concat(scanLines,"\n"),ScanConfig.MaxWorkspaceText) end
+        end
+        flushFile()
+    elseif #scanLines==ScanConfig.MaxLines then
+        scanLines[#scanLines+1]="[AZ SCAN][INFO] LOG_LIMIT -> further entries dropped"
+    end
     if kind=="FAIL" or kind=="RUNTIME" then warn(text) else print(text) end
 end
 
@@ -141,8 +306,15 @@ check("ScriptContext.Error",function()
     local connection=sc.Error:Connect(function(message,trace,scriptObject)
         line("RUNTIME",tostring(message),tostring(scriptObject or "").." | "..tostring(trace or ""))
     end)
-    task.delay(10,function() pcall(function() connection:Disconnect() end) end)
-    return "listening 10s"
+    task.delay(ScanConfig.RuntimeSeconds,function() pcall(function() connection:Disconnect() end) end)
+    return "listening "..tostring(ScanConfig.RuntimeSeconds).."s"
 end)
 
-line("INFO","END","Nếu FAIL xuất hiện, gửi nguyên các dòng [AZ SCAN][FAIL] và [AZ SCAN][RUNTIME]")
+line("INFO","SUMMARY","INFO="..tostring(scanCounts.INFO or 0).." OK="..tostring(scanCounts.OK or 0).." FAIL="..tostring(scanCounts.FAIL or 0).." RUNTIME="..tostring(scanCounts.RUNTIME or 0))
+line("INFO","WORKSPACE",workspaceOk and workspaceMessage or ("unavailable: "..tostring(workspaceMessage)))
+line("INFO","FILE",ScanConfig.FilePath.." -> "..tostring(scanFileStatus))
+if not fileReady then copyToClipboard() end
+line("INFO","CLIPBOARD",scanClipboardStatus)
+line("INFO","END","Full scan complete; gửi nguyên file "..ScanConfig.FilePath.." hoặc toàn bộ [AZ SCAN][FAIL] và [AZ SCAN][RUNTIME]")
+if not fileReady then copyToClipboard() end
+flushFile()
