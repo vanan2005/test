@@ -93943,6 +93943,20 @@ then
 end
 
 
+genv.__AZ_LegacyDone=true
+local azFlushEnv
+pcall(function()
+    if type(getgenv)=="function" then
+        azFlushEnv=getgenv()
+    end
+end)
+local azFlush=type(azFlushEnv)=="table" and azFlushEnv.__AZ_ZFlush
+if type(azFlush)=="function" then
+    pcall(azFlush)
+end
+
+task.defer(function()
+    if genv.__AZ_ZAlive==false or genv.__AZ_ZFlush~=azFlush then return end
 local fastAttackOk,fastAttackErr=xpcall(function()
 	do
     local Players = game:GetService("Players")
@@ -93962,6 +93976,8 @@ local fastAttackOk,fastAttackErr=xpcall(function()
             MouseModule = require(mouseObject)
         end
     end)
+    if genv.__AZ_ZAlive==false or genv.__AZ_ZFlush~=azFlush then return end
+    if not (Enemies and Modules and Net) then error("Missing Enemies, Modules or Net") end
     local RATE = 0.0001
     -- RATE is the server attack payload. Keep it unchanged. The old worker
     -- attacked from both a 30ms task and Heartbeat; one bounded scheduler is
@@ -94643,15 +94659,4 @@ if not fastAttackOk then
         warn("[Andepzai 1.4] fast attack port stopped: "..tostring(fastAttackErr))
     end)
 end
-
-genv.__AZ_LegacyDone=true
-local azFlushEnv
-pcall(function()
-    if type(getgenv)=="function" then
-        azFlushEnv=getgenv()
-    end
 end)
-local azFlush=type(azFlushEnv)=="table" and azFlushEnv.__AZ_ZFlush
-if type(azFlush)=="function" then
-    pcall(azFlush)
-end
