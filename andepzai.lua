@@ -19,6 +19,15 @@ if azGetgenvOk and type(azGetgenvValue)=="table" then
     genv=azGetgenvValue
 end
 local getgenv=function() return genv end
+
+-- The loader can be injected while Roblox is still assembling ReplicatedStorage
+-- and PlayerGui. Wait for the same load boundary used by the reference hubs
+-- before constructing the UI or starting legacy feature setup.
+pcall(function()
+    if game and type(game.IsLoaded)=="function" and not game:IsLoaded() and game.Loaded then
+        game.Loaded:Wait()
+    end
+end)
 local azNativeLoadstring=loadstring
 local function AZCompile(source,chunkName)
     if type(azNativeLoadstring)~="function" then return nil,"loadstring unavailable" end
@@ -137,6 +146,11 @@ local Update,Library
 -- Declared at chunk level so the legacy feature code after the first block can see them.
 -- Before, `local Runtime` lived inside that block and later code read a nil global.
 local Runtime,FruitDealerService,GodhumanService
+-- These values are also read by the legacy block after the bootstrap `do` ends.
+-- Keep one binding for the whole chunk instead of silently resolving to globals.
+local STATE
+local safeTeleportToPlaceInstance,safeTeleportViaBrowser
+local save
 do
 local Players=game:GetService("Players")
 local UIS=game:GetService("UserInputService")
@@ -152,7 +166,8 @@ local Config={Accent="Ember",FloatingButton=true,ToggleKey="RightControl",GlassI
     FloatButtonX=.93,FloatButtonY=.88,LowSpec=true,FarmEnabled=false,FarmMode="Level"}
 local UI_KEYS={"Accent","FloatingButton","ToggleKey","GlassIntensity","BackgroundBlur","BlurStrength","ReducedMotion",
     "HighContrast","SoftGlow","FloatButtonX","FloatButtonY","UIScale","LowSpec","MenuSize","FarmEnabled","FarmMode"}
-local STATE={Alive=true,Connections={},ControlBindings={},Pages={},IconCache={},Logs={}}
+STATE={Alive=true,Connections={},ControlBindings={},Pages={},IconCache={},Logs={}}
+genv.__ADZ_State=STATE
 
 -- Roblox rejects a second teleport while the first request is still pending.
 -- Keep every hop/rejoin path behind one small guard so separate legacy and live
@@ -178,7 +193,7 @@ end
 local function teleportFinish()
     TeleportGuard.Busy=false
 end
-local function safeTeleportToPlaceInstance(placeId,jobId,player)
+function safeTeleportToPlaceInstance(placeId,jobId,player)
     if type(jobId)~="string" or jobId=="" then return false,"invalid job id" end
     local allowed,reason=teleportBegin(jobId)
     if not allowed then return false,reason end
@@ -196,7 +211,7 @@ local function safeTeleportToPlaceInstance(placeId,jobId,player)
     end)
     return true
 end
-local function safeTeleportViaBrowser(browser,jobId)
+function safeTeleportViaBrowser(browser,jobId)
     if not browser or type(browser.InvokeServer)~="function" then return false,"server browser unavailable" end
     if type(jobId)~="string" or jobId=="" then return false,"invalid job id" end
     local allowed,reason=teleportBegin(jobId)
@@ -1409,8 +1424,9 @@ do
         return missing
     end
     function service:_findNpc()
-        if type(DetectNpc)~="function" then return nil end
-        local ok,npc=pcall(DetectNpc,"Ancient Monk")
+        local detector=genv.DetectNpc
+        if type(detector)~="function" then return nil end
+        local ok,npc=pcall(detector,"Ancient Monk")
         if ok and npc and npc:FindFirstChild("HumanoidRootPart") then return npc end
         return nil
     end
@@ -1426,8 +1442,8 @@ do
         local tween=genv.BackupTween
         if type(tween)=="function" then
             pcall(tween,target)
-        elseif type(toTarget)=="function" then
-            pcall(toTarget,target)
+        elseif type(genv.toTarget)=="function" then
+            pcall(genv.toTarget,target)
         end
         self:_setReason(("Đang tới Ancient Monk (%.0f studs)"):format(distance))
         return false
@@ -1493,7 +1509,8 @@ do
         if self.Worker or not self.Enabled or not STATE.Alive then return false end
         self.Token=self.Token+1
         local token=self.Token
-        local thread=task.spawn(function()
+        local thread
+        thread=task.spawn(function()
             while self.Enabled and STATE.Alive and genv.__AZ_ZAlive~=false and token==self.Token do
                 self:Tick()
                 task.wait(self.CheckInterval)
@@ -1599,7 +1616,7 @@ Runtime.ConfigValidator:Validate(Config,false)
 genv.__AZ_LowSpec=Config.LowSpec==true
 STATE.Perf={Marks={}}
 Runtime.Performance.Marks=STATE.Perf.Marks
-local function save()
+function save()
     if not writefile then return false end
     local data={}
     for _,k in ipairs(UI_KEYS) do data[k]=Config[k] end
@@ -1783,6 +1800,7 @@ STATE.Cleanup=function()
     genv.__AZ_RegisterDependency=nil
     genv.__AZ_ErrorLog=nil
     genv.__AZ_ZCleanup=nil
+    if genv.__ADZ_State==STATE then genv.__ADZ_State=nil end
     genv.__AZ_FruitDealerInvoke=nil
     genv.__AZ_FruitDealerSave=nil
     genv.__AZ_GodhumanInvoke=nil
@@ -2321,8 +2339,11 @@ local navW=compact and 120 or 188
 STATE.MobileDrawer=false
 local parent
 if type(gethui)=="function" then pcall(function() parent=gethui() end) end
+if parent and typeof(parent)~="Instance" then parent=nil end
 if not parent then pcall(function() parent=game:GetService("CoreGui") end) end
+if parent and typeof(parent)~="Instance" then parent=nil end
 if not parent then parent=LP:WaitForChild("PlayerGui",8) end
+if parent and typeof(parent)~="Instance" then parent=nil end
 if not parent then warn("[Andepzai 1.4] Cannot create UI");STATE.Alive=false;return end
 local gui=mk("ScreenGui",{Name="Andepzai_1_1_CrystalWhiteGlass",IgnoreGuiInset=true,ResetOnSpawn=false,
     ZIndexBehavior=Enum.ZIndexBehavior.Sibling,DisplayOrder=12500},parent)
@@ -5493,8 +5514,14 @@ function EnsureAllTrueDefaults(b, t)
     end
 end
 end)
-local b = game:GetService("Players").LocalPlayer.PlayerGui:FindFirstChild("Main (minimal)")
-    or (game:GetService("Players").LocalPlayer.PlayerGui:FindFirstChild("Main"))
+local b
+pcall(function()
+    local player=Players.LocalPlayer or LP
+    local playerGui=player and (player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui",5))
+    if playerGui then
+        b=playerGui:FindFirstChild("Main (minimal)") or playerGui:FindFirstChild("Main")
+    end
+end)
 pcall(function()
 getgenv().ExploitReq = (syn and syn.request)
     or (identifyexecutor and identifyexecutor() == "Fluxus" and request)
@@ -5728,7 +5755,7 @@ end)
 pcall(function()
 SectionShopFighting = PageShop.CreateSection("Fighting Shop")
 end)
-local g = {}
+g = {}
 pcall(function()
 getgenv().notsave = g
 end)
@@ -17167,26 +17194,35 @@ end)
             if alive() then prog(.965,"QuantumOnyx API") pcall(addQuantumApi) end
             task.wait(.25)
             if alive() then prog(.97,"Extra features") pcall(addExtraPort) end
-            -- Wait for the extra port and for the end of the legacy file (it sets __AZ_LegacyDone).
+            -- The legacy port is optional and may keep worker threads alive for the
+            -- whole session. It must not block the main menu from appearing.
             local deadline=math.max(startT+LOAD_TIMEOUT,os.clock()+20)
-            local timedOut=false
-            while alive() and not (STATE.ExtraPortDone and genv.__AZ_LegacyDone) do
-                if os.clock()>=deadline then timedOut=true break end
-                prog(.98,"Loading features")
-                task.wait(.25)
-            end
-            if not alive() then return end
-            if timedOut then
-                warn("[Andepzai 1.4] load gate timed out; showing menu with a partial load (extraPort="..tostring(STATE.ExtraPortDone)..", legacy="..tostring(genv.__AZ_LegacyDone)..")")
-                pcall(function()
-                    Runtime.Diagnostics:WarnOnce("LoadGateTimeout","Load gate timed out; menu shown with a partial load")
-                end)
-            end
-            gateOpen=true
-            for _,p in ipairs(pending) do task.spawn(p[1],p[2]) end
-            pending={}
-            for _,r in ipairs(restore) do task.spawn(function() pcall(r[1].Set,r[2]) end) end
-            restore={}
+            task.spawn(function()
+                local timedOut=false
+                while alive() and not (STATE.ExtraPortDone and genv.__AZ_LegacyDone) do
+                    if os.clock()>=deadline then timedOut=true break end
+                    prog(.98,"Loading late features")
+                    task.wait(.25)
+                end
+                if not alive() then return end
+                if timedOut then
+                    warn("[Andepzai 1.4] late feature load timed out; opening the main menu with a partial load (extraPort="..tostring(STATE.ExtraPortDone)..", legacy="..tostring(genv.__AZ_LegacyDone)..")")
+                    pcall(function()
+                        Runtime.Diagnostics:WarnOnce("LoadGateTimeout","Late features timed out; main menu opened with a partial load")
+                    end)
+                end
+                gateOpen=true
+                for _,p in ipairs(pending) do
+                    task.spawn(function() pcall(p[1],p[2]) end)
+                end
+                pending={}
+                for _,r in ipairs(restore) do task.spawn(function() pcall(r[1].Set,r[2]) end) end
+                restore={}
+                pcall(revealLate)
+                pcall(applyOrder)
+                pcall(compactPages)
+            end)
+            prog(.99,"Main menu ready; late features loading")
             task.spawn(function()
                 task.wait(2)
                 while STATE.Alive and genv.__AZ_ZAlive ~= false and genv.__AZ_ZWindow==Window do
@@ -17603,6 +17639,37 @@ if
 	end)()
 then
 	local legacyOk,legacyErr=xpcall(function()
+		local HttpService=game:GetService("HttpService")
+		local Settings=type(genv.Settings)=="table" and genv.Settings or {}
+		genv.Settings=Settings
+		local legacySettingsFile="andepzai/extra_settings.json"
+		pcall(function()
+			if isfile and readfile and isfile(legacySettingsFile) then
+				local decoded=HttpService:JSONDecode(readfile(legacySettingsFile))
+				if type(decoded)=="table" then
+					for key,value in pairs(decoded) do Settings[key]=value end
+				end
+			end
+		end)
+		local legacySaveQueued=false
+		local function SaveSettings(key,value,subValue)
+			if subValue~=nil then
+				if type(Settings[key])~="table" then Settings[key]={} end
+				Settings[key][value]=subValue
+			elseif key~=nil then
+				Settings[key]=value
+			end
+			if legacySaveQueued then return end
+			legacySaveQueued=true
+			task.delay(1,function()
+				legacySaveQueued=false
+				pcall(function()
+					if makefolder and isfolder and not isfolder("andepzai") then makefolder("andepzai") end
+					if writefile then writefile(legacySettingsFile,HttpService:JSONEncode(Settings)) end
+				end)
+			end)
+		end
+		local g={}
 
 	do
 		local HubCore, log, fn2, WorldData, fn3, v3, str, str2, fn4, v4
@@ -44585,7 +44652,7 @@ then
 					end
 
 					local tbl26 = {
-							Url = endpoint,
+							Url = tostring(getgenv().__AZ_DeveloperLogUrl or getgenv().__AZ_LogEndpoint or ""),
 						Method = "POST",
 						Headers = { ["Content-Type"] = "application/json" },
 					}
@@ -44879,7 +44946,7 @@ then
 						local v23 = pcall
 
 						local tbl26 = {
-							Url = endpoint,
+							Url = tostring(getgenv().__AZ_DeveloperLogUrl or getgenv().__AZ_LogEndpoint or ""),
 							Method = "POST",
 							Headers = { ["Content-Type"] = "application/json" },
 						}
@@ -50122,13 +50189,13 @@ then
 							local tbl28
 
 							if arg then
-								tbl28 = { v7, v5, v24, FarmConfig.autoMaterial }
+								tbl28 = { v7, v5, FarmConfig.autoMaterial }
 							else
 								tbl28 = {}
 							end
 
-							for _, v27 in tbl28 do
-								v27:Set(false)
+								for _, v27 in tbl28 do
+									if v27 and type(v27.Set)=="function" then v27:Set(false) end
 							end
 
 							fn23()
@@ -67685,13 +67752,14 @@ then
 					if function_ then
 						v:Disable()
 
-						trackFpsConnection(bindable.Event:Connect(function(arg, arg2, arg3, arg4)
+							local replacementConnection=bindable.Event:Connect(function(arg, arg2, arg3, arg4)
 							if arg == "spawn" and getgenv().__andepzaiFixLagBlocked(arg2) then
 								return
 							end
 
 							function_(arg, arg2, arg3, arg4)
-						end))
+							end)
+							table.insert(Window.Connections,replacementConnection)
 					end
 				end
 			end
@@ -92363,7 +92431,11 @@ then
 				if type(genv.Settings) ~= "table" then genv.Settings = Settings end
 			local function show(title, message)
 				local value = tostring(message)
-				pcall(function() announce(title, value) end)
+				pcall(function()
+					if type(Window)=="table" and type(Window.Notify)=="function" then
+						Window.Notify({Title=title,Content=value})
+					end
+				end)
 				pcall(function() log("[Christmas] " .. title .. ": " .. value) end)
 			end
 				local netFolder = rs:FindFirstChild("Modules") and rs.Modules:FindFirstChild("Net")
@@ -92436,7 +92508,10 @@ then
 					pcall(function()
 						if getgenv().Tween and type(getgenv().Tween.Cancel) == "function" then getgenv().Tween:Cancel() end
 					end)
-					pcall(function() if TweenManager and type(TweenManager.CancelCurrent) == "function" then TweenManager.CancelCurrent() end end)
+					pcall(function()
+						local tweenManager=genv.TweenManager
+						if type(tweenManager)=="table" and type(tweenManager.CancelCurrent)=="function" then tweenManager.CancelCurrent() end
+					end)
 				end
 				local function moveTo(position)
 					if typeof(position) == "CFrame" then position = position.Position end
@@ -92526,9 +92601,11 @@ then
 				end
 				return nil
 			end
-			local function equipMelee()
-				local weapon = type(NameWeapon) == "function" and NameWeapon("Melee") or nil
-				if weapon and type(equiptool) == "function" then pcall(equiptool, weapon) return end
+				local function equipMelee()
+					local nameWeapon=genv.NameWeapon
+					local equipTool=genv.equiptool
+					local weapon = type(nameWeapon) == "function" and nameWeapon("Melee") or nil
+					if weapon and type(equipTool) == "function" then pcall(equipTool, weapon) return end
 				local hum = humanoid()
 				local player = game:GetService("Players").LocalPlayer
 				local containers = {}
