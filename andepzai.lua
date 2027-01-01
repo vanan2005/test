@@ -1614,6 +1614,12 @@ if not loadedUiConfig then
 end
 Runtime.ConfigValidator:Validate(Config,false)
 genv.__AZ_LowSpec=Config.LowSpec==true
+local function azTaskWait(normal,low)
+    normal=tonumber(normal) or 0.1
+    low=tonumber(low) or math.max(normal,0.1)
+    return task.wait(math.max(genv.__AZ_LowSpec and low or normal,0))
+end
+genv.__AZ_TaskWait=azTaskWait
 STATE.Perf={Marks={}}
 Runtime.Performance.Marks=STATE.Perf.Marks
 function save()
@@ -1776,6 +1782,9 @@ STATE.Cleanup=function()
         "__AZ_SetBringSettings",
         "__AZ_SetDodgeMobs","__AZ_DodgeMobsPending","__AZ_SetFarmEnabled","__AZ_StartFarmPending",
         "__AZ_QueueReload","__AZ_AutoLoadScript","__AZ_ZFlush","__andepzaiFps","__andepzaiFpsValue","__AZ_LeviHold","__AZ_LowSpec",
+        "__AZ_TaskWait","__AZ_CustomMoveController","__AZ_SetSeaEventKinds","__AZ_SetSeaEventZone","__AZ_SetSeaEventBoat",
+        "__AZ_SetSeaEventWeapons","__AZ_SetSeaEventEnabled",
+        "__AZ_LegacySeaBridge",
         "__AZ_EquipSelectedWeapon","__AZ_WeaponEquipPending","__AZ_SetWeapon","__AZ_WeaponAutomation","__AZ_ManualWeapon","__AZ_RestoreSelectedWeapon",
         "UseFruitM1","UseFruitM1Boat","__AZ_FireGun",
         "__AZ_MoveTo","__AZ_HopServer","__AZ_JoinJobId","__AZ_LegacySettings","__AZ_LegacyEnv",
@@ -6517,17 +6526,29 @@ getgenv().TweenManager = {
     TweenRunning = false,
     CancelTweenOnly = function()
         local Q, S = TweenManager.currentTween, getgenv().Tween
-        if Q then
+        local function stopHandle(handle)
+            if not handle then
+                return
+            end
             pcall(function()
-                Q:Cancel()
-                Q:Destroy()
+                local cancel=handle.Cancel
+                local stop=handle.Stop
+                if type(cancel)=="function" then
+                    cancel(handle)
+                elseif type(stop)=="function" then
+                    stop(handle)
+                end
+                local destroy=handle.Destroy
+                if type(destroy)=="function" then
+                    destroy(handle)
+                end
             end)
         end
+        if Q then
+            stopHandle(Q)
+        end
         if S and S ~= Q then
-            pcall(function()
-                S:Cancel()
-                S:Destroy()
-            end)
+            stopHandle(S)
         end
         TweenManager.currentTween = nil
         TweenManager.currentPart = nil
@@ -6921,6 +6942,72 @@ local function B(Z, C, J, F)
     F = tonumber(F) or 2.5
     k.LastTP = tick()
     k.LastCF = C
+
+    -- The modern controller is the shared movement path. It already owns
+    -- collision state, seat recovery and bounded frame steps; routing the
+    -- legacy callers through it prevents two flight workers from fighting.
+    local customMove=getgenv().__AZ_CustomMoveController
+    if type(customMove)=="function" then
+        local smoothTime=getgenv().__AZ_LowSpec and 0.12 or 0.075
+        local moveOk,handle=pcall(customMove,C,{Speed=J,Height=0,SmoothTime=smoothTime})
+        if moveOk and type(handle)=="table" and type(handle.Stop)=="function" and type(handle.GetState)=="function" then
+            local controller=handle
+            local wrapper={Alive=true,Controller=controller}
+            local stopped=false
+            local function stop()
+                if stopped then return true end
+                stopped=true
+                wrapper.Alive=false
+                pcall(function()
+                    if type(controller.Stop)=="function" then
+                        controller:Stop()
+                    end
+                end)
+                if TweenManager.currentTween==wrapper then
+                    TweenManager.currentTween=nil
+                    TweenManager.currentPart=nil
+                    TweenManager.currentGoal=nil
+                    TweenManager.TweenRunning=false
+                end
+                if getgenv().Tween==wrapper then
+                    getgenv().Tween=nil
+                end
+                return true
+            end
+            wrapper.Pause=stop
+            wrapper.Cancel=stop
+            wrapper.Destroy=stop
+            wrapper.GetState=function()
+                local ok,state,reason=pcall(function()
+                    return controller:GetState()
+                end)
+                if ok then return state,reason end
+                return "Error",reason
+            end
+            TweenManager.currentTween=wrapper
+            TweenManager.currentPart=Z
+            TweenManager.currentGoal=C
+            TweenManager.TweenRunning=true
+            getgenv().Tween=wrapper
+            task.spawn(function()
+                while wrapper.Alive and TweenManager.currentTween==wrapper do
+                    local state=select(1,wrapper:GetState())
+                    if state=="Arrived" or state=="Error" or state=="Stopped" or state=="Replaced" then
+                        stop()
+                        break
+                    end
+                    local waitFn=getgenv().__AZ_TaskWait
+                    if type(waitFn)=="function" then
+                        waitFn(0.03,0.06)
+                    else
+                        task.wait(0.03)
+                    end
+                end
+            end)
+            return wrapper
+        end
+    end
+
     local Fly = getgenv().__AZ_FlyMove
     local c, D, flyBV = false
     local r = {}
@@ -10278,6 +10365,10 @@ SettingSeaEventSection.CreateDropdown(
             SeaDodge.seaEventZone = tostring(l):gsub("^Zone", "Level")
             SeaDodge.circleCenter = nil
         end
+        local setZone=getgenv().__AZ_SetSeaEventZone
+        if type(setZone)=="function" then
+            pcall(setZone,l)
+        end
     end
 )
 end)
@@ -10344,6 +10435,10 @@ SettingSeaEventSection.CreateDropdown(
 		if type(SeaDodge) == "table" then
 			SeaDodge.seaEventBoat = boat
 		end
+        local setBoat=getgenv().__AZ_SetSeaEventBoat
+        if type(setBoat)=="function" then
+            pcall(setBoat,l)
+        end
     end
 )
 end)
@@ -10372,6 +10467,10 @@ SettingSeaEventSection.CreateDropdown(
                 end
             end
             SeaDodge.seaEventWeapons = picked
+            local setWeapons=getgenv().__AZ_SetSeaEventWeapons
+            if type(setWeapons)=="function" then
+                pcall(setWeapons,picked)
+            end
         end
     end
 )
@@ -10839,7 +10938,12 @@ function BuyBoatAndTeleBoat(P)
                     if DetectSeaEvents(true) then
                         local H = tick()
                         repeat
-                            task.wait()
+                            local waitFn=getgenv().__AZ_TaskWait
+                            if type(waitFn)=="function" then
+                                waitFn(0.08,0.14)
+                            else
+                                task.wait(0.08)
+                            end
                             toTarget(P * CFrame.new(0, 2500, 0))
                         until tick() - H >= 12
                     elseif t.Character.Humanoid.Sit then
@@ -10946,8 +11050,28 @@ function AZSeaEventAlive(model)
     return health == nil or health > 0
 end
 
+local AZSeaEventCache={At=0,Signature="",Model=nil}
 function DetectSeaEvents(b)
     local l = SafeMultiSelect("Select Sea Events")
+    local selectedNames={}
+    for name,enabled in pairs(l) do
+        if enabled==true then
+            table.insert(selectedNames,tostring(name))
+        end
+    end
+    table.sort(selectedNames)
+    local signature=(b==true and "force" or "selected")..":"..table.concat(selectedNames,"|")
+    local now=os.clock()
+    local cacheWindow=getgenv().__AZ_LowSpec and 0.12 or 0.04
+    if AZSeaEventCache.Signature==signature and now-AZSeaEventCache.At<cacheWindow then
+        local cached=AZSeaEventCache.Model
+        if cached and cached.Parent and AZSeaEventAlive(cached) then
+            return cached
+        end
+        if not cached then
+            return false
+        end
+    end
     local workspaceService = game:GetService("Workspace")
     local maxDistance = 2300
     local candidates = {}
@@ -11056,7 +11180,11 @@ function DetectSeaEvents(b)
     table.sort(candidates, function(left, right)
         return left.distance < right.distance
     end)
-    return candidates[1] and candidates[1].model or false
+    local result=candidates[1] and candidates[1].model or false
+    AZSeaEventCache.At=now
+    AZSeaEventCache.Signature=signature
+    AZSeaEventCache.Model=result
+    return result
 end
 end)
 pcall(function()
@@ -11163,7 +11291,12 @@ function AutoSeabeast()
         end
         getgenv().PathSpinBoat = b
         repeat
-            task.wait()
+            local waitFn=getgenv().__AZ_TaskWait
+            if type(waitFn)=="function" then
+                waitFn(0.04,0.08)
+            else
+                task.wait(0.04)
+            end
             TeleportSeaEvents(b)
             local targetPart = AZSeaEventPart(b)
             if not targetPart then
@@ -11323,7 +11456,13 @@ FarmingSeaEventSection.CreateToggle(
         if _ then
             getgenv().StopBoatSeaEvent = true
             spawn(function()
-                while Settings["Auto Sea Event"] and (task.wait()) do
+                while Settings["Auto Sea Event"] do
+                    local waitFn=getgenv().__AZ_TaskWait
+                    if type(waitFn)=="function" then
+                        waitFn(0.08,0.14)
+                    else
+                        task.wait(0.08)
+                    end
                     local P, Y = pcall(function()
                         AutoSeabeast()
                     end)
@@ -12611,7 +12750,6 @@ function ShootHeartLeviathan()
             wait(5)
         end
     end
-end
 end)
 pcall(function()
 LeviathanEventSection.CreateToggle(
@@ -19430,6 +19568,9 @@ then
 				end
 
 				v3 = fn41()
+				-- Legacy movement calls use the same controller as the modern farm,
+				-- so flight, collision and cleanup have one owner.
+				genv.__AZ_CustomMoveController=v3
 				str = "Melee"
 				str2 = "Level"
 				fn4 = nil
@@ -41369,9 +41510,11 @@ then
 								v35 = v36
 							end
 
-							if os.clock() - v35 < 0.001 then
-								task.wait()
-							end
+							-- Keep one bounded yield per farm tick. The old conditional only
+							-- yielded when the tick was extremely short, so a fast no-target
+							-- path could spin hard on low-end clients.
+							local farmWait=getgenv().__AZ_LowSpec and 0.05 or 0.02
+							task.wait(farmWait)
 
 							if not flag8 then
 								local v36 = v34
@@ -50132,6 +50275,46 @@ then
 							return true
 						end
 
+						getgenv().__AZ_SetSeaEventZone = function(zone)
+							if zone == nil then
+								return false
+							end
+							SeaDodge.seaEventZone = tostring(zone):gsub("^Zone", "Level")
+							SeaDodge.circleCenter = nil
+							return true
+						end
+
+						getgenv().__AZ_SetSeaEventBoat = function(boat)
+							if boat == nil then
+								return false
+							end
+							local name=tostring(boat)
+							SeaDodge.seaEventBoat=({
+								GrandBrigade="Grand Brigade",
+								Seleigh="Sleigh",
+							})[name] or name
+							return true
+						end
+
+						getgenv().__AZ_SetSeaEventWeapons = function(weapons)
+							if type(weapons) ~= "table" then
+								return false
+							end
+							local picked={}
+							for key,enabled in pairs(weapons) do
+								if enabled==true and type(key)=="string" and not table.find(picked,key) then
+									table.insert(picked,key)
+								end
+							end
+							for _,name in ipairs(weapons) do
+								if type(name)=="string" and not table.find(picked,name) then
+									table.insert(picked,name)
+								end
+							end
+							SeaDodge.seaEventWeapons=picked
+							return true
+						end
+
 						getgenv().__AZ_SetSeaEventEnabled = function(enabled)
 							local on = enabled == true
 							if type(Settings) == "table" then
@@ -50178,15 +50361,12 @@ then
 
 							local oldZone = type(Settings) == "table" and Settings["Select Zone"]
 							if type(oldZone) == "string" then
-								SeaDodge.seaEventZone = oldZone:gsub("^Zone", "Level")
+								getgenv().__AZ_SetSeaEventZone(oldZone)
 							end
 
 							local oldBoat = type(Settings) == "table" and Settings["Select Boat"]
 							if type(oldBoat) == "string" then
-								SeaDodge.seaEventBoat = ({
-									GrandBrigade = "Grand Brigade",
-									Seleigh = "Sleigh",
-								})[oldBoat] or oldBoat
+								getgenv().__AZ_SetSeaEventBoat(oldBoat)
 							end
 
 							local oldWeapons = type(Settings) == "table" and Settings["Select Weapons Use Skill"]
@@ -50197,7 +50377,7 @@ then
 										table.insert(pickedWeapons, weapon)
 									end
 								end
-								SeaDodge.seaEventWeapons = pickedWeapons
+								getgenv().__AZ_SetSeaEventWeapons(pickedWeapons)
 							end
 						end
 
