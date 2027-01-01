@@ -1743,6 +1743,7 @@ STATE.Cleanup=function()
     STATE.Alive=false
     Runtime.Alive=false
     genv.__AZ_ZAlive=false
+    if type(genv.__AZ_BoatTravelStop)=="function" then pcall(genv.__AZ_BoatTravelStop,"Unload") end
     Runtime.Performance.Active=false
     if FruitDealerService then pcall(function() FruitDealerService:Stop() end) end
     if GodhumanService then pcall(function() GodhumanService:Stop() end) end
@@ -1784,6 +1785,7 @@ STATE.Cleanup=function()
         "__AZ_QueueReload","__AZ_AutoLoadScript","__AZ_ZFlush","__andepzaiFps","__andepzaiFpsValue","__AZ_LeviHold","__AZ_LowSpec",
         "__AZ_TaskWait","__AZ_CustomMoveController","__AZ_SetSeaEventKinds","__AZ_SetSeaEventZone","__AZ_SetSeaEventBoat",
         "__AZ_SetSeaEventWeapons","__AZ_SetSeaEventEnabled",
+        "__AZ_BoatTravelStop",
         "__AZ_LegacySeaBridge",
         "__AZ_EquipSelectedWeapon","__AZ_WeaponEquipPending","__AZ_SetWeapon","__AZ_WeaponAutomation","__AZ_ManualWeapon","__AZ_RestoreSelectedWeapon",
         "UseFruitM1","UseFruitM1Boat","__AZ_FireGun",
@@ -17850,7 +17852,7 @@ then
 			local tbl15, v15, fn30, BossTracker, fn31, fn32, fn33, fn34, fn35, fn36
 			local fn37, fn38, fn39, fn40
 			local findBoatSeat, isServerSeated, isBoatSeated, getServerSeatUtil
-			local serverSeatUtil
+			local BoatTravel
 
 			do
 				pcall(function()
@@ -19223,18 +19225,15 @@ then
 						local T = D and D.Character
 						local a, O =
 							T and (T:FindFirstChildOfClass("Humanoid")), T and (T:FindFirstChild("HumanoidRootPart"))
+						local serverSeated = BoatTravel and BoatTravel.Tagged(T, BoatTravel.Schema.SeatedTag)
 						if
 							a
-							and a.SeatPart
+							and (a.SeatPart or serverSeated)
 							and os.clock() - (HubCore.SailBeat or 0) > 0.5
 							and os.clock() - (Y.us or 0) > 0.5
 						then
 							Y.us = os.clock()
-							D = a.SeatPart:FindFirstChild("SeatWeld")
-							a.Sit = false
-							if D then
-								D:Destroy()
-							end
+							if BoatTravel then BoatTravel.Leave(a) else a.Sit = false end
 							a:ChangeState(Enum.HumanoidStateType.Jumping)
                             if O and not a.SeatPart then
                                 -- Release the seat with a small upward impulse;
@@ -19251,6 +19250,7 @@ then
 							and O:IsA("BasePart")
 							and not O.Anchored
 							and not a.SeatPart
+							and not (BoatTravel and BoatTravel.Tagged(T, BoatTravel.Schema.SeatedTag))
 						if (if D then Y.c ~= T else not D) or Y.h ~= a or Y.r ~= O then
 							local I, k = fn45(Y)
 							if not I then
@@ -22761,343 +22761,592 @@ then
 					end
 				end
 
+				-- AZ_BOAT_TRAVEL_BEGIN
+				BoatTravel = (function()
+				    local travel = {
+				        Schema = {
+				            Build = "unknown; reference snapshots supplied by user",
+				            Source = "banana_deobfuscated_v3.luau:BoatHelm; RealKidHub.lua.txt:SeaEvent_AutoSeaEventWithFriend",
+				            SeatTag = "ServerSeat",
+				            SeatedTag = "ServerSeated",
+				            OccupantAttribute = "ServerSeatOccupant",
+				            ServerSimulationAttribute = "ServerSim",
+				            OwnerValue = "Owner",
+				            HelmName = "VehicleSeat",
+				            CannonName = "Cannon",
+				            HarpoonName = "Harpoon",
+				            RemotePath = { "Modules", "Net", "RE/ServerSeat" },
+				            Modules = {
+				                SeatUtil = { "Util", "ServerSeatUtil" },
+				                BoatUtil = { "Util", "BoatUtil" },
+				                Net = { "Modules", "Net" },
+				                Controller = { "Controllers", "BoatController" },
+				                Driving = { "Controllers", "BoatController", "Driving" },
+				                Boats = { "Controllers", "BoatController", "Boats" },
+				                Input = { "Controllers", "BoatController", "Input" },
+				                Sim = { "Modules", "Boats", "Sim" },
+				                Steering = { "Modules", "Boats", "Sim", "Steering" },
+				                Config = { "Modules", "Boats", "Config" },
+				            },
+				        },
+				        Modules = {},
+				        ModuleRetry = {},
+				        SeatCache = setmetatable({}, { __mode = "k" }),
+				        LastSit = setmetatable({}, { __mode = "k" }),
+				        LastStand = setmetatable({}, { __mode = "k" }),
+				        Generation = 0,
+				    }
+				    local players = game:GetService("Players")
+				    local collection = game:GetService("CollectionService")
+				    local replicated = game:GetService("ReplicatedStorage")
+
+				    function travel.Finite(value)
+				        return type(value) == "number" and value == value and math.abs(value) < math.huge
+				    end
+
+				    function travel.ValidPosition(position)
+				        return typeof(position) == "Vector3" and travel.Finite(position.X)
+				            and travel.Finite(position.Y) and travel.Finite(position.Z)
+				    end
+
+				    function travel.Path(root, path)
+				        for _, name in ipairs(path) do
+				            root = root and root:FindFirstChild(name)
+				        end
+				        return root
+				    end
+
+				    function travel.Module(name)
+				        local path = travel.Schema.Modules[name]
+				        if not path then return nil end
+				        local module = travel.Path(replicated, path)
+				        local cached = travel.Modules[name]
+				        if cached and cached.Instance == module then return cached.Value end
+				        if os.clock() < (travel.ModuleRetry[name] or -math.huge) then return nil end
+				        travel.ModuleRetry[name] = os.clock() + 5
+				        if not module or not module:IsA("ModuleScript") then return nil end
+				        local ok, value = pcall(require, module)
+				        if ok and type(value) == "table" then
+				            travel.Modules[name] = { Instance = module, Value = value }
+				            return value
+				        end
+				        return nil
+				    end
+
+				    function travel.Tagged(instance, tag)
+				        if typeof(instance) ~= "Instance" then return false end
+				        local ok, value = pcall(collection.HasTag, collection, instance, tag)
+				        return ok and value == true
+				    end
+
+				    function travel.ValidSeat(boat, seat)
+				        return typeof(boat) == "Instance" and boat:IsDescendantOf(workspace)
+				            and typeof(seat) == "Instance" and seat:IsA("BasePart")
+				            and seat:IsDescendantOf(boat) and travel.ValidPosition(seat.Position)
+				    end
+
+				    function travel.Occupant(seat)
+				        local util = travel.Module("SeatUtil")
+				        if util and type(util.getOccupantUserId) == "function" then
+				            local ok, id = pcall(util.getOccupantUserId, seat)
+				            if ok and id ~= nil and id ~= false then return id, true end
+				        end
+				        local id = seat:GetAttribute(travel.Schema.OccupantAttribute)
+				        if id ~= nil and id ~= false then return id, true end
+				        if seat:IsA("Seat") or seat:IsA("VehicleSeat") then
+				            local occupant = seat.Occupant
+				            if occupant then
+				                local player = players:GetPlayerFromCharacter(occupant.Parent)
+				                return player and player.UserId or occupant, true
+				            end
+				            return nil, true
+				        end
+				        return nil, travel.Tagged(seat, travel.Schema.SeatTag)
+				    end
+
+				    function travel.Disabled(seat)
+				        local util = travel.Module("SeatUtil")
+				        if util and type(util.isDisabled) == "function" then
+				            local ok, value = pcall(util.isDisabled, seat)
+				            if not ok then return true end
+				            if value then return true end
+				        end
+				        if seat:IsA("Seat") or seat:IsA("VehicleSeat") then return seat.Disabled end
+				        return false
+				    end
+
+				    function travel.CurrentSeat(character, humanoid)
+				        -- BoatUtil.getSeatPart accepts a character, not a boat model.
+				        local util = travel.Module("BoatUtil")
+				        if util and type(util.getSeatPart) == "function" then
+				            local ok, seat = pcall(util.getSeatPart, character)
+				            if ok and typeof(seat) == "Instance" and seat:IsA("BasePart") and seat.Parent then
+				                return seat
+				            end
+				        end
+				        return humanoid and humanoid.SeatPart
+				    end
+
+				    function travel.IsSeated(character, humanoid, seat, root)
+				        if typeof(character) ~= "Instance" or typeof(humanoid) ~= "Instance"
+				            or typeof(seat) ~= "Instance" or not seat:IsA("BasePart")
+				            or not seat:IsDescendantOf(workspace) or humanoid.Parent ~= character
+				            or humanoid.Health <= 0 then return false end
+				        if root and (root.Parent ~= character or not travel.ValidPosition(root.Position)
+				            or (root.Position - seat.Position).Magnitude > 30) then return false end
+				        local id = travel.Occupant(seat)
+				        if id ~= nil and tostring(id) ~= tostring(players.LocalPlayer.UserId) then return false end
+				        local current = travel.CurrentSeat(character, humanoid)
+				        if current and current ~= seat then return false end
+				        if current == seat then
+				            return id ~= nil or seat:FindFirstChild("SeatWeld") ~= nil
+				                or travel.Tagged(character, travel.Schema.SeatedTag)
+				        end
+				        return id ~= nil and travel.Tagged(character, travel.Schema.SeatedTag)
+				            and root ~= nil and (root.Position - seat.Position).Magnitude <= 8
+				    end
+
+				    function travel.Seats(boat)
+				        local cached = travel.SeatCache[boat]
+				        if cached and os.clock() - cached.At < (getgenv().__AZ_LowSpec and 0.5 or 0.2) then
+				            return cached.Items
+				        end
+				        local seats = {}
+				        local util = travel.Module("SeatUtil")
+				        for index, part in ipairs(boat:GetDescendants()) do
+				            if index > 4096 or #seats >= 128 then break end
+				            if part:IsA("BasePart") then
+				                local valid = part:IsA("Seat") or part:IsA("VehicleSeat")
+				                    or travel.Tagged(part, travel.Schema.SeatTag)
+				                if not valid and util and type(util.isSeatPart) == "function" then
+				                    local ok, value = pcall(util.isSeatPart, part)
+				                    valid = ok and value == true
+				                end
+				                if valid then seats[#seats + 1] = part end
+				            end
+				        end
+				        travel.SeatCache[boat] = { At = os.clock(), Items = seats }
+				        return seats
+				    end
+
+				    function travel.ResolveSeat(boat, preferred)
+				        if travel.ValidSeat(boat, preferred) and not preferred:IsA("VehicleSeat") then return preferred end
+				        if typeof(boat) ~= "Instance" or not boat:IsDescendantOf(workspace) then return nil end
+				        local helm = (travel.ValidSeat(boat, preferred) and preferred) or boat:FindFirstChild(travel.Schema.HelmName, true)
+				            or boat:FindFirstChildWhichIsA("VehicleSeat", true)
+				        if not travel.ValidSeat(boat, helm) then return nil end
+				        if travel.Tagged(helm, travel.Schema.SeatTag) then return helm end
+				        local nearest, distance = nil, 3
+				        for _, seat in ipairs(travel.Seats(boat)) do
+				            local ancestor, passenger = seat.Parent, false
+				            while ancestor and ancestor ~= boat do
+				                passenger = passenger or ancestor.Name == travel.Schema.CannonName
+				                    or ancestor.Name == travel.Schema.HarpoonName
+				                ancestor = ancestor.Parent
+				            end
+				            if not passenger and travel.ValidSeat(boat, seat) and travel.Tagged(seat, travel.Schema.SeatTag) then
+				                local gap = (seat.Position - helm.Position).Magnitude
+				                if gap < distance then nearest, distance = seat, gap end
+				            end
+				        end
+				        return nearest or helm
+				    end
+
+				    function travel.FreeSeat(boat, humanoid)
+				        if typeof(boat) ~= "Instance" or not boat:IsDescendantOf(workspace) then return nil end
+				        local character = humanoid and humanoid.Parent
+				        local root = character and character:FindFirstChild("HumanoidRootPart")
+				        local current = travel.CurrentSeat(character, humanoid)
+				        local best, bestScore
+				        local helm = travel.ResolveSeat(boat)
+				        for _, seat in ipairs(travel.Seats(boat)) do
+				            local ancestor = seat.Parent
+				            local cannon, harpoon = false, false
+				            while ancestor and ancestor ~= boat do
+				                cannon = cannon or ancestor.Name == travel.Schema.CannonName
+				                harpoon = harpoon or ancestor.Name == travel.Schema.HarpoonName
+				                ancestor = ancestor.Parent
+				            end
+				            if seat ~= helm and not seat:IsA("VehicleSeat") and not harpoon
+				                and travel.ValidSeat(boat, seat) and not travel.Disabled(seat) then
+				                local id, known = travel.Occupant(seat)
+				                local mine = id ~= nil and tostring(id) == tostring(players.LocalPlayer.UserId)
+				                if known and (id == nil or mine) then
+				                    local score = (root and (seat.Position - root.Position).Magnitude or 0)
+				                        + (cannon and 0 or 100000)
+				                    if current == seat and travel.IsSeated(character, humanoid, seat, root) then return seat end
+				                    if not bestScore or score < bestScore then best, bestScore = seat, score end
+				                end
+				            end
+				        end
+				        return best
+				    end
+
+				    function travel.OwnerMatches(value, player)
+				        if not player then return false end
+				        return value == player or tostring(value) == player.Name or tostring(value) == tostring(player.UserId)
+				    end
+
+				    function travel.AliveBoat(boat)
+				        if typeof(boat) ~= "Instance" or not boat:IsDescendantOf(workspace) then return false end
+				        local health = boat:FindFirstChild("Humanoid") or boat:FindFirstChild("Health")
+				        if health then
+				            local value
+				            if health:IsA("Humanoid") then value = health.Health
+				            elseif health:IsA("NumberValue") or health:IsA("IntValue") then value = health.Value end
+				            if value ~= nil and (not travel.Finite(value) or value <= 0) then return false end
+				        end
+				        return true
+				    end
+
+				    function travel.FindBoat(player, requestedKey)
+				        local boats = workspace:FindFirstChild("Boats")
+				        if not boats or not player then return nil end
+				        local character = players.LocalPlayer.Character
+				        local root = character and character:FindFirstChild("HumanoidRootPart")
+				        local best, bestDistance
+				        for index, boat in ipairs(boats:GetChildren()) do
+				            if index > 512 then break end
+				            local owner = boat:FindFirstChild(travel.Schema.OwnerValue)
+				            local ok, value = pcall(function() return owner and owner.Value end)
+				            if ok and owner and travel.OwnerMatches(value, player)
+				                and (not requestedKey or requestedKey == "" or boat.Name == requestedKey)
+				                and travel.AliveBoat(boat) then
+				                local seat = travel.ResolveSeat(boat)
+				                if seat then
+				                    local distance = root and (root.Position - seat.Position).Magnitude or 0
+				                    if not bestDistance or distance < bestDistance then best, bestDistance = boat, distance end
+				                end
+				            end
+				        end
+				        return best
+				    end
+
+				    function travel.Remote()
+				        local remote = travel.Path(replicated, travel.Schema.RemotePath)
+				        if remote and remote:IsA("RemoteEvent") then return remote end
+				        local util, net = travel.Module("SeatUtil"), travel.Module("Net")
+				        if util and type(util.REMOTE_NAME) == "string" and net and type(net.RemoteEvent) == "function" then
+				            local ok, resolved = pcall(net.RemoteEvent, net, util.REMOTE_NAME)
+				            if ok and typeof(resolved) == "Instance" and resolved:IsA("RemoteEvent") then return resolved end
+				        end
+				        return nil
+				    end
+
+				    function travel.Leave(humanoid)
+				        local character = humanoid and humanoid.Parent
+				        if not character then return false end
+				        local seated = travel.CurrentSeat(character, humanoid)
+				            or travel.Tagged(character, travel.Schema.SeatedTag)
+				        if not seated then return true end
+				        if os.clock() - (travel.LastStand[character] or -math.huge) >= 0.5 then
+				            travel.LastStand[character] = os.clock()
+				            local remote = travel.Remote()
+				            if remote then pcall(function() remote:FireServer("Stand", nil) end) end
+				        end
+				        humanoid.Sit = false
+				        pcall(humanoid.ChangeState, humanoid, Enum.HumanoidStateType.Jumping)
+				        return false
+				    end
+
+				    function travel.Stop(reason)
+				        travel.Generation = travel.Generation + 1
+				        local legacyStop = travel.LegacyStop
+				        travel.LegacyStop = nil
+				        if legacyStop then pcall(legacyStop, reason) end
+				        local session = travel.Sailing
+				        travel.Sailing = nil
+				        if session then
+				            session.Active = false
+				            if session.Input.sampleAxes == session.Sample then session.Input.sampleAxes = session.Original end
+				            if session.Connection then session.Connection:Disconnect() end
+				            if HubCore.Sailing == session then HubCore.Sailing = false end
+				            HubCore.SailBeat = 0
+				        end
+				        travel.Status = reason or "Stopped"
+				    end
+
+				    function travel.Board(boat, preferred, humanoid, root, options)
+				        options = options or {}
+				        if typeof(humanoid) ~= "Instance" or not humanoid:IsA("Humanoid")
+				            or typeof(root) ~= "Instance" or not root:IsA("BasePart") then
+				            return false, "Character Unavailable"
+				        end
+				        local seat = travel.ResolveSeat(boat, preferred)
+				        if not seat then return false, "Seat Missing" end
+				        local character = humanoid and humanoid.Parent
+				        local token = getgenv().__NuBfFarm
+				        local generation = travel.Generation
+				        local function valid()
+				            return generation == travel.Generation and getgenv().__AZ_ZAlive ~= false
+				                and getgenv().__NuBfFarm == token and players.LocalPlayer.Character == character
+				                and humanoid and humanoid.Parent == character and humanoid.Health > 0
+				                and root and root.Parent == character and not root.Anchored
+				                and travel.AliveBoat(boat) and travel.ValidSeat(boat, seat)
+				                and travel.ValidPosition(root.Position)
+				                and (not options.IsActive or options.IsActive())
+				        end
+				        local function available()
+				            if not travel.ValidSeat(boat, seat) then return false, "Seat Missing" end
+				            if travel.Disabled(seat) then return false, "Seat Disabled" end
+				            local id, known = travel.Occupant(seat)
+				            if not known then return false, "Seat Occupancy Unknown" end
+				            if id ~= nil and tostring(id) ~= tostring(players.LocalPlayer.UserId) then
+				                return false, "Seat Taken"
+				            end
+				            return true
+				        end
+				        if not valid() then return false, "Board Cancelled" end
+				        if travel.IsSeated(character, humanoid, seat, root) then
+				            v3(nil)
+				            return true, "Seated"
+				        end
+				        local free, reason = available()
+				        if not free then return false, reason end
+				        if travel.Boarding then return false, "Boarding" end
+				        travel.Boarding = true
+				        local movement
+				        local function stopMove()
+				            if movement and type(movement.Stop) == "function" then pcall(movement.Stop, movement) end
+				            movement = nil
+				        end
+				        local ok, result, status = xpcall(function()
+				            travel.Leave(humanoid)
+				            local deadline = os.clock() + 6
+				            while valid() and os.clock() < deadline do
+				                local availableNow, why = available()
+				                if not availableNow then return false, why end
+				                if travel.IsSeated(character, humanoid, seat, root) then return true, "Seated" end
+				                if travel.CurrentSeat(character, humanoid) or travel.Tagged(character, travel.Schema.SeatedTag) then
+				                    travel.Leave(humanoid)
+				                elseif (root.Position - seat.Position).Magnitude <= 8 then
+				                    break
+				                else
+				                    movement = fn30(seat.Position + Vector3.new(0, 3, 0), { Height = 0 })
+				                end
+				                task.wait(getgenv().__AZ_LowSpec and 0.15 or 0.1)
+				            end
+				            stopMove()
+				            if not valid() then return false, "Board Cancelled" end
+				            if travel.IsSeated(character, humanoid, seat, root) then return true, "Seated" end
+				            if travel.CurrentSeat(character, humanoid) or travel.Tagged(character, travel.Schema.SeatedTag) then
+				                return false, "Stand Unconfirmed"
+				            end
+				            if (root.Position - seat.Position).Magnitude > 8 then return false, "Seat Too Far" end
+				            v3(nil)
+				            local remote = travel.Remote()
+				            local serverSeat = travel.Tagged(seat, travel.Schema.SeatTag)
+				                or (not seat:IsA("Seat") and not seat:IsA("VehicleSeat"))
+				            if serverSeat and not remote then return false, "ServerSeat Remote Missing" end
+				            for attempt = 1, 3 do
+				                if not valid() then return false, "Board Cancelled" end
+				                local availableNow, why = available()
+				                if not availableNow then return false, why end
+				                if travel.IsSeated(character, humanoid, seat, root) then return true, "Seated" end
+				                if (root.Position - seat.Position).Magnitude > 8 then return false, "Seat Moved" end
+				                humanoid.PlatformStand = false
+				                local delay = 0.5 - (os.clock() - (travel.LastSit[seat] or -math.huge))
+				                if delay > 0 then task.wait(delay) end
+				                if not valid() then return false, "Board Cancelled" end
+				                availableNow, why = available()
+				                if not availableNow then return false, why end
+				                if (root.Position - seat.Position).Magnitude > 8 then return false, "Seat Moved" end
+				                root.AssemblyLinearVelocity = Vector3.zero
+				                root.CFrame = seat.CFrame * CFrame.new(0, 3, 0)
+				                travel.LastSit[seat] = os.clock()
+				                if serverSeat and remote then
+				                    local sent, sendError = pcall(function() remote:FireServer("Sit", seat) end)
+				                    if not sent then return false, "ServerSeat Send Failed: " .. tostring(sendError) end
+				                elseif seat:IsA("Seat") or seat:IsA("VehicleSeat") then
+				                    seat:Sit(humanoid)
+				                end
+				                local sitUntil = os.clock() + 1.5
+				                while valid() and os.clock() < sitUntil do
+				                    if travel.IsSeated(character, humanoid, seat, root) then return true, "Seated" end
+				                    task.wait(getgenv().__AZ_LowSpec and 0.15 or 0.1)
+				                end
+				            end
+				            return false, "Seat Unconfirmed"
+				        end, function(err) return tostring(err) end)
+				        stopMove()
+				        travel.Boarding = false
+				        if not ok then return false, "Board Error: " .. tostring(result) end
+				        travel.Status = status
+				        return result, status
+				    end
+
+				    function travel.Axes(pose, state, params, target, steering, sim, config)
+				        local delta = target - pose.position
+				        local desired = math.atan2(-delta.X, -delta.Z)
+				        local errorAngle = sim.wrapAngle(desired - pose.yaw)
+				        local maxSpeed = sim.getMaxSpeed(state, pose.tick)
+				        if not travel.Finite(maxSpeed) or maxSpeed <= 0 then error("Invalid boat speed") end
+				        local rate = steering.turnRate(params, state, maxSpeed)
+				        if not travel.Finite(rate) or rate <= 0 then error("Invalid boat turn rate") end
+				        local turn = steering.inputToward(pose.steer, math.clamp(-errorAngle * 1.2, -rate, rate),
+				            maxSpeed, state, params, config.DT)
+				        if not travel.Finite(turn) then error("Invalid boat steering") end
+				        return 1, math.clamp(turn, -1, 1)
+				    end
+
+				    function travel.Sail(target, token, options)
+				        options = options or {}
+				        local boat = options.Boat or travel.FindBoat(players.LocalPlayer, options.BoatKey)
+				        if not boat or boat:GetAttribute(travel.Schema.ServerSimulationAttribute) ~= true then return false end
+				        if not travel.ValidPosition(target) then return true, "Invalid Boat Target" end
+				        local character = players.LocalPlayer.Character
+				        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+				        local root = character and character:FindFirstChild("HumanoidRootPart")
+				        local seat = travel.ResolveSeat(boat)
+				        if not humanoid or not root or not seat then return true, "Boat Body Unavailable" end
+				        local boardOk, boardStatus = travel.Board(boat, seat, humanoid, root)
+				        if not boardOk then return true, boardStatus end
+				        local controller, driving = travel.Module("Controller"), travel.Module("Driving")
+				        local boats, input = travel.Module("Boats"), travel.Module("Input")
+				        local sim, steering, config = travel.Module("Sim"), travel.Module("Steering"), travel.Module("Config")
+				        if not (controller and type(controller.getDrivenBoat) == "function"
+				            and driving and type(driving.get) == "function" and boats and type(boats.getCurrent) == "function"
+				            and input and type(input.sampleAxes) == "function" and sim and type(sim.wrapAngle) == "function"
+				            and type(sim.getMaxSpeed) == "function" and steering and type(steering.turnRate) == "function"
+				            and type(steering.inputToward) == "function" and config and travel.Finite(config.DT)) then
+				            return true, "Server Boat Modules Unavailable"
+				        end
+				        local drivenUntil = os.clock() + 2
+				        while controller.getDrivenBoat() ~= boat and os.clock() < drivenUntil
+				            and getgenv().__NuBfFarm == token do task.wait(0.1) end
+				        if controller.getDrivenBoat() ~= boat then return true, "Boat Driver Unconfirmed" end
+				        travel.Stop("New Sail")
+				        local session = { Active = true, Input = input, Original = input.sampleAxes, Throttle = 0, Turn = 0 }
+				        session.Sample = function(...)
+				            if travel.Sailing == session and session.Active then return session.Throttle, session.Turn end
+				            return session.Original(...)
+				        end
+				        travel.Sailing = session
+				        HubCore.Sailing = session
+				        input.sampleAxes = session.Sample
+				        local function active()
+				            return session.Active and travel.Sailing == session and getgenv().__AZ_ZAlive ~= false
+				                and getgenv().__NuBfFarm == token and players.LocalPlayer.Character == character
+				                and travel.AliveBoat(boat) and travel.IsSeated(character, humanoid, seat, root)
+				                and input.sampleAxes == session.Sample
+				        end
+				        session.Connection = game:GetService("RunService").Heartbeat:Connect(function()
+				            if not active() then
+				                if travel.Sailing == session then travel.Stop("Sail Cancelled") end
+				            else HubCore.SailBeat = os.clock() end
+				        end)
+				        local ok, reason = xpcall(function()
+				            local deadline = os.clock() + 300
+				            local progressAt, lastPosition = os.clock(), seat.Position
+				            local rayAt, detourUntil, detour = -math.huge, 0, nil
+				            local reverseUntil = 0
+				            local rayParams = RaycastParams.new()
+				            rayParams.FilterType = Enum.RaycastFilterType.Exclude
+				            rayParams.FilterDescendantsInstances = { boat, character }
+				            rayParams.IgnoreWater = true
+				            rayParams.RespectCanCollide = true
+				            while active() and os.clock() < deadline do
+				                if options.ShouldStop and options.ShouldStop() then return "Event" end
+				                local driven = driving.get()
+				                if not driven or controller.getDrivenBoat() ~= boat then return "Driver Lost" end
+				                local pose, state = boats.getCurrent(driven)
+				                if type(pose) ~= "table" or not travel.ValidPosition(pose.position)
+				                    or not travel.Finite(pose.speed) or not travel.Finite(pose.yaw)
+				                    or not travel.Finite(pose.steer) or type(driven.params) ~= "table" then
+				                    return "Boat Pose Unavailable"
+				                end
+				                local goal = target
+				                local orbit = options.Orbit
+				                if orbit then
+				                    if not travel.ValidPosition(orbit.Center) or not travel.Finite(orbit.Radius)
+				                        or orbit.Radius <= 0 then return "Invalid Boat Orbit" end
+				                    local offset = pose.position - orbit.Center
+				                    local angle = math.atan2(offset.Z, offset.X) + 0.25
+				                    goal = orbit.Center + Vector3.new(math.cos(angle) * orbit.Radius, 0, math.sin(angle) * orbit.Radius)
+				                elseif ((goal - pose.position) * Vector3.new(1, 0, 1)).Magnitude <= 100 then
+				                    return "Arrived"
+				                end
+				                local flat = (goal - pose.position) * Vector3.new(1, 0, 1)
+				                if flat.Magnitude <= 0.01 then return "Arrived" end
+				                if os.clock() - rayAt >= (getgenv().__AZ_LowSpec and 0.5 or 0.25) then
+				                    rayAt = os.clock()
+				                    local ahead = math.clamp(math.abs(pose.speed) * 2, 100, 400)
+				                    local hit = workspace:Raycast(pose.position + Vector3.new(0, 4, 0), flat.Unit * ahead, rayParams)
+				                    if hit then
+				                        local side = flat.Unit:Cross(Vector3.new(0, 1, 0))
+				                        local left = workspace:Raycast(pose.position, side * ahead, rayParams)
+				                        detour = pose.position + (left and -side or side) * ahead + flat.Unit * ahead * 0.5
+				                        detourUntil = os.clock() + 1.5
+				                    end
+				                end
+				                if detour and os.clock() < detourUntil then goal = detour end
+				                if (pose.position - lastPosition).Magnitude >= 10 then
+				                    progressAt, lastPosition = os.clock(), pose.position
+				                elseif os.clock() - progressAt > 4 then
+				                    reverseUntil = os.clock() + 1.5
+				                    progressAt = os.clock()
+				                end
+				                local throttle, turn = travel.Axes(pose, state, driven.params, goal, steering, sim, config)
+				                if os.clock() < reverseUntil then throttle, turn = -1, -turn
+				                elseif travel.Finite(options.Speed) and pose.speed > options.Speed then throttle = 0 end
+				                session.Throttle, session.Turn = throttle, turn
+				                task.wait(getgenv().__AZ_LowSpec and 0.15 or 0.1)
+				            end
+				            return os.clock() >= deadline and "Sail Timeout" or "Sail Cancelled"
+				        end, function(err) return "Sail Error: " .. tostring(err) end)
+				        if travel.Sailing == session then travel.Stop(reason) end
+				        if not ok then return true, reason end
+				        if not options.StaysSeated and reason == "Arrived" then travel.Leave(humanoid) end
+				        return true, reason
+				    end
+
+				    return travel
+				end)()
+				-- AZ_BOAT_TRAVEL_END
+
 				isServerSeated = function(character)
-					if typeof(character) ~= "Instance" then
-						return false
-					end
-
-					local collectionService = game:GetService("CollectionService")
-					local ok, tagged = pcall(collectionService.HasTag, collectionService, character, "ServerSeated")
-					return ok and tagged == true
+				    return BoatTravel.Tagged(character, BoatTravel.Schema.SeatedTag)
 				end
-
 				getServerSeatUtil = function()
-					if serverSeatUtil == false then
-						return nil
-					end
-					if type(serverSeatUtil) == "table" then
-						return serverSeatUtil
-					end
-
-					local replicatedStorage = game:GetService("ReplicatedStorage")
-					local utilFolder = replicatedStorage:FindFirstChild("Util")
-					local utilModule = utilFolder and utilFolder:FindFirstChild("ServerSeatUtil")
-					if not utilModule then
-						serverSeatUtil = false
-						return nil
-					end
-
-					local ok, result = pcall(require, utilModule)
-					if ok and type(result) == "table" then
-						serverSeatUtil = result
-						return result
-					end
-					serverSeatUtil = false
-					return nil
+				    return BoatTravel.Module("SeatUtil")
 				end
-
-				findBoatSeat = function(boat, preferredSeat)
-					if typeof(boat) ~= "Instance" or not boat:IsDescendantOf(workspace) then
-						return nil
-					end
-
-					-- Source: RealKidHub.lua.txt uses ServerSeatUtil.getSeatPart
-					-- for the driven boat before falling back to tagged seat parts.
-					local seatUtil = getServerSeatUtil()
-					if seatUtil and type(seatUtil.getSeatPart) == "function" then
-						local ok, seat = pcall(seatUtil.getSeatPart, boat)
-						if ok and typeof(seat) == "Instance" and seat:IsA("BasePart") and seat:IsDescendantOf(boat) then
-							return seat
-						end
-					end
-
-					local preferredPosition
-					if typeof(preferredSeat) == "Instance" and preferredSeat:IsA("BasePart") then
-						preferredPosition = preferredSeat.Position
-					end
-
-					local collectionService = game:GetService("CollectionService")
-					local ok, taggedSeats = pcall(collectionService.GetTagged, collectionService, "ServerSeat")
-					local nearestSeat
-					local nearestDistance = math.huge
-
-					if ok and type(taggedSeats) == "table" then
-						for _, seat in ipairs(taggedSeats) do
-							if seat:IsA("BasePart") and seat:IsDescendantOf(boat) then
-								local distance = 0
-								if preferredPosition then
-									distance = (seat.Position - preferredPosition).Magnitude
-								end
-								if distance < nearestDistance then
-									nearestDistance = distance
-									nearestSeat = seat
-								end
-							end
-						end
-					end
-
-					if nearestSeat then
-						return nearestSeat
-					end
-					if typeof(preferredSeat) == "Instance" and preferredSeat:IsA("BasePart") then
-						return preferredSeat
-					end
-					return nil
+				findBoatSeat = function(boat, preferred)
+				    return BoatTravel.ResolveSeat(boat, preferred)
 				end
-
 				isBoatSeated = function(character, humanoid, seat, root)
-					if typeof(humanoid) ~= "Instance" or typeof(seat) ~= "Instance" then
-						return false
-					end
-
-					local seatPart = humanoid.SeatPart
-					local serverTag = isServerSeated(character)
-					if seatPart == seat then
-						return humanoid.Sit == true or seat:FindFirstChild("SeatWeld") ~= nil or serverTag
-					end
-
-					if serverTag and typeof(root) == "Instance" and root:IsA("BasePart") then
-						return (root.Position - seat.Position).Magnitude <= 8
-					end
-					return false
+				    return BoatTravel.IsSeated(character, humanoid, seat, root)
 				end
-
 				fn9 = function(requestedKey)
-					local localPlayer = game:GetService("Players").LocalPlayer
-					local requested = requestedKey and tostring(requestedKey) or ""
-					local fallback
-					local children, v23, v24 = v4.Boats:GetChildren()
-
-					for _, v27 in children, v23, v24 do
-						local owner = v27:FindFirstChild("Owner")
-						local v28, v29, v30, v31, flag5
-
-						if owner then
-							local ownerValue = owner.Value
-							flag5 = ownerValue == localPlayer
-							if not flag5 and typeof(ownerValue) == "string" then
-								flag5 = ownerValue == localPlayer.Name or ownerValue == tostring(localPlayer.UserId)
-							elseif not flag5 and typeof(ownerValue) == "number" then
-								flag5 = ownerValue == localPlayer.UserId
-							end
-						else
-							flag5 = false
-						end
-
-						local preferredSeat = v27:FindFirstChildWhichIsA("VehicleSeat", true)
-						local boatSeat = findBoatSeat(v27, preferredSeat)
-						flag5 = flag5 and boatSeat
-
-						if flag5 and boatSeat.CFrame.UpVector.Y >= 0.5 and boatSeat.Position.Y >= 2 then
-							if requested == "" then
-								return v27
-							end
-							if v27.Name == requested then
-								return v27
-							end
-						end
-
-						if not fallback and flag5 and boatSeat.CFrame.UpVector.Y >= 0.5 and boatSeat.Position.Y >= 2 then
-							fallback = v27
-						end
-					end
-
-					if requested == "" then
-						return fallback
-					end
-					return nil
+				    return BoatTravel.FindBoat(game:GetService("Players").LocalPlayer, requestedKey)
 				end
-
-				fn10 = function(arg, arg2)
-					return ((arg - arg2) * Vector3.new(1, 0, 1)).Magnitude
+				fn10 = function(a, b)
+				    return ((a - b) * Vector3.new(1, 0, 1)).Magnitude
 				end
-
 				local fn49
-
-				fn49 = function(arg, arg2, arg3, arg4)
-					local flag5 = fn10(arg, arg2.Position) > 100
-					local v, v23, v24, vector
-
-					if flag5 then
-						v = flag5
-
-						if arg2.Position.Y < 70 then
-							arg3("Climb Above Sea")
-							fn30(Vector3.new(arg2.Position.X, 80, arg2.Position.Z), { Height = 0 })
-						else
-							arg3(arg4)
-							v23 = fn30
-
-							if v then
-								v24 = v23
-								vector = Vector3.new(arg.X, 80, arg.Z)
-							else
-								v24 = v23
-								vector = arg
-							end
-
-							v24(vector, { Height = 0 })
-						end
-					else
-						v = flag5
-						arg3(arg4)
-						v23 = fn30
-
-						if v then
-							v24 = v23
-							vector = Vector3.new(arg.X, 80, arg.Z)
-						else
-							v24 = v23
-							vector = arg
-						end
-
-						v24(vector, { Height = 0 })
-					end
-
-					task.wait(0.5)
+				fn49 = function(target, root, report, message)
+				    if fn10(target, root.Position) > 100 then
+				        if root.Position.Y < 70 then
+				            report("Climb Above Sea")
+				            fn30(Vector3.new(root.Position.X, 80, root.Position.Z), { Height = 0 })
+				        else
+				            report(message)
+				            fn30(Vector3.new(target.X, 80, target.Z), { Height = 0 })
+				        end
+				    else
+				        report(message)
+				        fn30(target, { Height = 0 })
+				    end
+				    task.wait(0.5)
 				end
-
-				fn31 = function(arg, arg2, arg3, arg4)
-					if typeof(arg) ~= "Instance" or typeof(arg3) ~= "Instance" or typeof(arg4) ~= "Instance" then
-						return false
-					end
-					if not arg:IsDescendantOf(workspace) or not arg3:IsA("Humanoid") or not arg4:IsA("BasePart") then
-						return false
-					end
-					if arg3.Health <= 0 then
-						return false
-					end
-
-					local seat = findBoatSeat(arg, arg2)
-					if not seat then
-						log(("[Boat] No ServerSeat %*"):format(arg.Name))
-						return false
-					end
-					if isBoatSeated(arg3.Parent, arg3, seat, arg4) then
-						return true
-					end
-					local seatUtil = getServerSeatUtil()
-					local function seatTakenByOther()
-						local occupant
-						pcall(function()
-							occupant = seat.Occupant
-						end)
-						if occupant and occupant ~= arg3 then
-							return true
-						end
-						if seatUtil and type(seatUtil.getOccupantUserId) == "function" then
-							local ok, occupantUserId = pcall(seatUtil.getOccupantUserId, seat)
-							if ok and occupantUserId ~= nil then
-								local localPlayer = game:GetService("Players").LocalPlayer
-								return tostring(occupantUserId) ~= tostring(localPlayer.UserId)
-							end
-						end
-						return false
-					end
-					local function seatDisabled()
-						if not seatUtil or type(seatUtil.isDisabled) ~= "function" then
-							return false
-						end
-						local ok, disabled = pcall(seatUtil.isDisabled, seat)
-						return ok and disabled == true
-					end
-					if seatDisabled() then
-						log(("[Boat] Seat Disabled %*"):format(arg.Name))
-						return false
-					end
-					if seatTakenByOther() then
-						log(("[Boat] Seat Taken %*"):format(arg.Name))
-						return false
-					end
-
-					local now = os.clock()
-					local lastAttempt = SeaDodge.BoatSeatAttemptAt or 0
-					if now - lastAttempt < 0.5 then
-						return false
-					end
-					SeaDodge.BoatSeatAttemptAt = now
-
-					local deadline = now + 6
-					while (seat.Position - arg4.Position).Magnitude > 8 and os.clock() < deadline do
-						if arg3.Health <= 0 then
-							return false
-						end
-						fn30(seat.Position + Vector3.new(0, 3, 0), { Height = 0, Speed = 350 })
-						local waitFn = getgenv().__AZ_TaskWait
-						if type(waitFn) == "function" then
-							waitFn(0.1, 0.15)
-						else
-							task.wait(0.1)
-						end
-					end
-
-					v3(nil)
-					if (seat.Position - arg4.Position).Magnitude > 8 then
-						log(("[Boat] Seat Too Far %*"):format(arg.Name))
-						return false
-					end
-
-					if arg3.SeatPart and arg3.SeatPart ~= seat then
-						arg3.Sit = false
-						pcall(arg3.ChangeState, arg3, Enum.HumanoidStateType.Jumping)
-						local waitFn = getgenv().__AZ_TaskWait
-						if type(waitFn) == "function" then
-							waitFn(0.15, 0.2)
-						else
-							task.wait(0.15)
-						end
-					end
-
-					for attempt = 1, 3 do
-						if arg3.Health <= 0 then
-							return false
-						end
-						if seatTakenByOther() then
-							log(("[Boat] Seat Taken %*"):format(arg.Name))
-							return false
-						end
-
-						arg3.PlatformStand = false
-						arg4.AssemblyLinearVelocity = Vector3.zero
-						if (seat.Position - arg4.Position).Magnitude <= 6 then
-							arg4.CFrame = seat.CFrame * CFrame.new(0, 3, 0)
-						end
-
-						-- Source: banana_deobfuscated_v3.luau, BoatHelm.Sit uses
-						-- ReplicatedStorage.Modules.Net["RE/ServerSeat"]:FireServer("Sit", seat).
-						local serverSeatRemote
-						local remoteOk = pcall(function()
-							local replicatedStorage = game:GetService("ReplicatedStorage")
-							local modules = replicatedStorage:FindFirstChild("Modules")
-							local net = modules and modules:FindFirstChild("Net")
-							local remote = net and net:FindFirstChild("RE/ServerSeat")
-							if remote and remote:IsA("RemoteEvent") then
-								serverSeatRemote = remote
-							end
-					end)
-						if remoteOk and serverSeatRemote then
-							pcall(serverSeatRemote.FireServer, serverSeatRemote, "Sit", seat)
-						end
-						pcall(seat.Sit, seat, arg3)
-
-						local sitDeadline = os.clock() + 2
-						while os.clock() < sitDeadline do
-							if isBoatSeated(arg3.Parent, arg3, seat, arg4) then
-								log(("[Boat] Sit %* -> Seated Try %*"):format(arg.Name, attempt))
-								return true
-							end
-							local waitFn = getgenv().__AZ_TaskWait
-							if type(waitFn) == "function" then
-								waitFn(0.1, 0.15)
-							else
-								task.wait(0.1)
-							end
-						end
-					end
-
-					log(("[Boat] Sit %* -> Not Seated"):format(arg.Name))
-					return false
+				fn31 = function(boat, seat, humanoid, root, options)
+				    local ok, reason = BoatTravel.Board(boat, seat, humanoid, root, options)
+				    if BoatTravel.LastLog ~= reason or os.clock() - (BoatTravel.LastLogAt or -math.huge) >= 3 then
+				        BoatTravel.LastLog, BoatTravel.LastLogAt = reason, os.clock()
+				        log(("[Boat] %s -> %s"):format(boat and boat.Name or "Missing", tostring(reason)))
+				    end
+				    return ok, reason
 				end
+				genv.__AZ_BoatTravelStop = BoatTravel.Stop
 
 				local fn50, parent, n2, fn51
 
@@ -23167,7 +23416,7 @@ then
 								target.Position.Z - seat.Position.Z
 							)
 							local distance = delta.Magnitude
-							if distance < 30 or seat.Occupant or os.clock() - started > 25 then
+							if distance < 30 or BoatTravel.Occupant(seat) ~= nil or os.clock() - started > 25 then
 								stopBoatPull()
 								return
 							end
@@ -23639,8 +23888,40 @@ then
 					end
 
 					fn33 = function(arg, arg2, arg3)
+						local nativeOk, handled, nativeStatus = pcall(BoatTravel.Sail, arg, arg2, arg3)
+						if not nativeOk then
+							BoatTravel.Stop("Sail Error")
+							log("[Boat] Sail Error: " .. tostring(handled))
+							return
+						end
+						if handled then
+							if BoatTravel.LastSailStatus ~= nativeStatus or os.clock() - (BoatTravel.LastSailLogAt or -math.huge) >= 3 then
+								BoatTravel.LastSailStatus, BoatTravel.LastSailLogAt = nativeStatus, os.clock()
+								log("[Boat] Server Sail -> " .. tostring(nativeStatus))
+							end
+							return nativeStatus
+						end
 						local state = 1
 						local v23, v24, character, v25, v26, tbl27, v27, vehicleSeat, flag5, huge, fn54, v28, v29, v30, v31, flag6, n3, bodyVelocity, bodyPosition, maxForce, maxForce2, connection, tbl28, connection2, now, fn55, sailing, v32, v33, v34, n4, n5, v35, v36, v37, flag7, v38, orbit, v39, v40, position, position2, n6, str4, v41, v42, now2, v43, v44, v45, position3, n7, now3, now4, v46, n8, flag8, flag9, v47, __fit1517, __fis1517, __fic1517
+						local legacyStopped
+						local boatCollision = {}
+						local function stopLegacy(reason)
+						    if legacyStopped then return end
+						    legacyStopped = reason or "Stopped"
+						    if BoatTravel.LegacyStop == stopLegacy then BoatTravel.LegacyStop = nil end
+						    if connection then connection:Disconnect() end
+						    if connection2 then connection2:Disconnect() end
+						    for part, value in pairs(boatCollision) do
+						        pcall(function() part.CanCollide = value end)
+						    end
+						    for part, value in pairs(tbl28 or {}) do
+						        pcall(function() part.CanCollide = value end)
+						    end
+						    if bodyVelocity and maxForce then pcall(function() bodyVelocity.MaxForce = maxForce end) end
+						    if bodyPosition and maxForce2 then pcall(function() bodyPosition.MaxForce = maxForce2 end) end
+						    if HubCore.Sailing == sailing then HubCore.Sailing = false end
+						    HubCore.SailBeat, HubCore.BoatLift = 0, 0
+						end
 
 						while true do
 							if state <= 18 then
@@ -23677,7 +23958,7 @@ then
 										state = 5
 									end
 								elseif state == 2 then
-									v27 = fn9()
+									v27 = fn9(tbl27.BoatKey)
 									state = 3
 								elseif state == 3 then
 									if v27 then
@@ -23775,7 +24056,7 @@ then
 									huge = math.huge
 									state = 11
 								elseif state == 7 then
-									local humanoid = v27:FindFirstChild("Humanoid")
+										local humanoid = v27:FindFirstChild("Humanoid")
 									local flag10 = vehicleSeat ~= nil
 
 									if flag10 then
@@ -23783,7 +24064,7 @@ then
 											state = 8
 											continue
 										end
-										flag5 = humanoid.Value > 0
+										flag5 = BoatTravel.AliveBoat(v27)
 
 										if flag5 then
 											state = 8
@@ -24078,7 +24359,18 @@ then
 									local now5 = os.clock()
 									local n14 = math.min(tbl8.BoatSpeed, 90)
 									local value = select(2, vehicleSeat.CFrame:ToOrientation())
+									BoatTravel.Stop("New Legacy Sail")
+									BoatTravel.LegacyStop = stopLegacy
 									connection = RunService.Heartbeat:Connect(function(Y)
+										local frameOk, frameError = xpcall(function()
+											if legacyStopped then return end
+											if getgenv().__AZ_ZAlive == false or getgenv().__NuBfFarm ~= v24
+												or game:GetService("Players").LocalPlayer.Character ~= character
+												or not BoatTravel.AliveBoat(v27) or not isBoatSeated(character, v25, vehicleSeat, v26) then
+												stopLegacy("Sail Cancelled")
+												return
+											end
+											Y = math.clamp(tonumber(Y) or 0, 0, 0.1)
 										HubCore.SailBeat = os.clock()
 										if bodyVelocity then
 											bodyVelocity.MaxForce = Vector3.new(1 / 0, 1 / 0, 1 / 0)
@@ -24088,11 +24380,13 @@ then
 										end
 										if os.clock() - n13 > 2 then
 											n13 = os.clock()
-											tbl29 = v27:QueryDescendants("BasePart")
+											tbl29 = v27:GetDescendants()
 										end
 										local f = tbl29
-										for V, V in f, nil, nil do
-											if V.CanCollide then
+										for partIndex, V in ipairs(f) do
+											if partIndex > 4096 then break end
+											if V:IsA("BasePart") and V.CanCollide then
+												if boatCollision[V] == nil then boatCollision[V] = V.CanCollide end
 												V.CanCollide = false
 											end
 										end
@@ -24165,6 +24459,11 @@ then
 										end
 										vehicleSeat.AssemblyLinearVelocity = Vector3.new(0.0, 0.0, 0.0)
 										vehicleSeat.AssemblyAngularVelocity = Vector3.new(0.0, 0.0, 0.0)
+										end, function(err) return tostring(err) end)
+										if not frameOk then
+											stopLegacy("Sail Error")
+											log("[Boat] Legacy Sail Error: " .. tostring(frameError))
+										end
 									end)
 									tbl28 = {}
 									connection2 = RunService.Stepped:Connect(function()
@@ -24193,6 +24492,7 @@ then
 									flag10 = false
 
 									fn55 = function()
+										if legacyStopped then return legacyStopped end
 										if getgenv().__NuBfFarm ~= v24 then
 											return "Farm Off"
 										end
@@ -24458,58 +24758,10 @@ then
 									v36 = v44
 									state = 21
 								elseif state == 34 then
-									local v = log
-									local floor = math.floor
-									local position4 = vehicleSeat.Position
-									local str5 = ("[Boat] Stop %* After %*s At %* Left %*"):format(
-										v37,
-										math.floor(os.clock() - now),
-										fn2(vehicleSeat.Position),
-										floor(fn10(v23, position4))
-									)
-									v(str5)
-									connection:Disconnect()
-									connection2:Disconnect()
-									v47 = flag7
-									__fit1517, __fis1517, __fic1517 = tbl28
-									if type(__fit1517) ~= "table" then
-										state = 35
-										continue
-									end
-									__fit1517, __fis1517, __fic1517 = pairs(__fit1517)
-									state = 35
-								elseif state == 35 then
-									local v = __fit1517(__fis1517, __fic1517)
-									__fic1517 = v
-
-									if v == nil then
-										if not bodyVelocity then
-											state = 36
-											continue
-										end
-
-										if not maxForce then
-											state = 36
-											continue
-										end
-										bodyVelocity.MaxForce = maxForce
-										state = 36
-									else
-										v.CanCollide = true
-										state = 35
-									end
-								elseif state == 36 then
-									if not bodyPosition then
-										state = 37
-										continue
-									end
-
-									if not maxForce2 then
-										state = 37
-										continue
-									end
-									bodyPosition.MaxForce = maxForce2
-									state = 37
+								    stopLegacy(v37)
+								    log(("[Boat] Stop %s After %ss"):format(tostring(v37), math.floor(os.clock() - now)))
+								    v47 = flag7
+								    state = 37
 								elseif state == 37 then
 									if tbl27.StaysSeated then
 										return
@@ -29640,9 +29892,7 @@ then
 					end
 
 					HubCore.LeaveSeat = function(arg)
-						if arg.SeatPart then
-							arg.Sit = false
-						end
+						return BoatTravel.Leave(arg)
 					end
 
 					local function fn79(arg, arg2, arg3, arg4, arg5)
@@ -30461,6 +30711,9 @@ then
 					end
 
 					fn22 = function(arg, arg2, arg3, arg4, arg5)
+					    if typeof(arg2) ~= "Instance" or not arg2:IsA("BasePart") or not arg2.Parent then return end
+					    local liveHumanoid = arg2.Parent:FindFirstChildOfClass("Humanoid")
+					    if not liveHumanoid or liveHumanoid.Health <= 0 then return end
 						local state = 1
 						local v, v23, v24, v25, humanoid, seatPart, flag5, v26, noWeldSince, v27, v28, humanoidRootPart, v29, v30, v31, v32, v33, now, fightAt, v34, v35, vehicleSeat, fn81, v36, flag6, flag7, endlessSeaPoint, v37, v38, circleRadius, circleCenter, flag8, flag9, now2, stuckUntil, v39, v40, now3, stuckUntil2
 
@@ -30474,7 +30727,7 @@ then
 								humanoid = v23.Parent:FindFirstChildOfClass("Humanoid")
 
 								if v41 == "Sea3" then
-									seatPart = humanoid.SeatPart
+									seatPart = BoatTravel.CurrentSeat(humanoid.Parent, humanoid)
 									flag5 = seatPart ~= nil
 
 									if flag5 then
@@ -30702,7 +30955,7 @@ then
 									continue
 								end
 
-								if humanoid2.Value > 0 then
+								if BoatTravel.AliveBoat(v35) then
 									state = 8
 								else
 									fn69(v34, humanoid, v23, v25)
@@ -30741,6 +30994,9 @@ then
 								v36 = fn81()
 								flag6 = SeaDodge.seaEventZone == "Level 6" and v36 >= 6
 								local v41 = WorldData.seaEventZones[SeaDodge.seaEventZone]
+								if not BoatTravel.ValidPosition(v41) then
+								    return HubCore.Pause(1, nil, v25, "Sea Event Zone Unavailable")
+								end
 								flag7 = SeaDodge.seaEventZone == "Level 6"
 								if flag6 then
 									state = 9
@@ -30875,11 +31131,12 @@ then
 								end
 
 								local n3 = WorldData.endlessSeaPoint - vehicleSeat.Position
+								local flatDirection = Vector3.new(n3.X, 0, n3.Z)
 								local circleCenter2
 
 								if flag6 then
 									circleCenter2 = Vector3.new(vehicleSeat.Position.X, 0, vehicleSeat.Position.Z)
-										+ Vector3.new(n3.X, 0, n3.Z).Unit * circleRadius
+										+ (flatDirection.Magnitude > 0.001 and flatDirection.Unit * circleRadius or Vector3.zero)
 								else
 									circleCenter2 = Vector3.new(endlessSeaPoint.X, 0, endlessSeaPoint.Z)
 								end
@@ -46120,6 +46377,7 @@ then
 				end
 
 				andepzaiHub.SetToken = function(nuBfFarm)
+					if getgenv().__NuBfFarm ~= nuBfFarm then BoatTravel.Stop("Job Changed") end
 					getgenv().__NuBfFarm = nuBfFarm
 					v3(nil)
 				end
@@ -64212,7 +64470,7 @@ then
 							fn33(
 								v16.Position + Vector3.new(0, 0, 300),
 								arg.Token,
-								{ BoatKey = v17.Name, StaysSeated = true }
+								{ Boat = v17, BoatKey = v17.Name, StaysSeated = true }
 							)
 							return
 						end
@@ -64221,7 +64479,7 @@ then
 						local v25 = v22
 						local v26 = v23
 
-						if v21.SeatPart == v26 then
+						if isBoatSeated(v21.Parent, v21, v26, v25) then
 							arg.Log("Fire Harpoon")
 							andepzaiHub.Invoke(
 								"FireHarpoon",
@@ -64237,12 +64495,7 @@ then
 						local v27 = v21
 						arg.Log("Sit Harpoon")
 
-						if not HubCore.Approach(v26.Position + Vector3.new(0, 3, 0), 15, 6) then
-							return
-						end
-
-						v25.CFrame = v26.CFrame + Vector3.new(0, 3, 0)
-						pcall(v26.Sit, v26, v27)
+						fn31(v17, v26, v27, v25)
 						andepzaiHub.Wait(arg, 0.5)
 						return
 					end
@@ -64261,9 +64514,7 @@ then
 							return
 						end
 
-						if v19.SeatPart then
-							v19.Sit = false
-						end
+						BoatTravel.Leave(v19)
 
 						local health = v19.Health
 						local maxHealth = v19.MaxHealth
@@ -64416,7 +64667,8 @@ then
 						local char = game:GetService("Players").LocalPlayer.Character
 						local root = char and char:FindFirstChild("HumanoidRootPart")
 						local hum = char and char:FindFirstChildOfClass("Humanoid")
-						if not (root and hum) or hum.SeatPart then
+						if not (root and hum) or BoatTravel.CurrentSeat(char, hum)
+						    or BoatTravel.Tagged(char, BoatTravel.Schema.SeatedTag) then
 							return
 						end
 						local v = root.AssemblyLinearVelocity
@@ -64445,7 +64697,9 @@ then
 						plane.CanCollide = true
 						local top = plane.Position.Y + plane.Size.Y / 2
 						local _, humanoid, rootPart = andepzaiHub.GetBody()
-						if rootPart and humanoid and not humanoid.SeatPart and rootPart.Position.Y < top - 2 then
+						if rootPart and humanoid and not BoatTravel.CurrentSeat(humanoid.Parent, humanoid)
+						    and not BoatTravel.Tagged(humanoid.Parent, BoatTravel.Schema.SeatedTag)
+						    and rootPart.Position.Y < top - 2 then
 							rootPart.CFrame = CFrame.new(rootPart.Position.X, top + 5, rootPart.Position.Z)
 							rootPart.AssemblyLinearVelocity = Vector3.zero
 						end
@@ -64564,181 +64818,67 @@ then
 					task.wait(0.2)
 				end
 
-				Leviathan.Noclip = function(boat)
-					Leviathan.NoclipAt = os.clock()
-					Leviathan.NoclipBoat = boat
-					if Leviathan.NoclipConn then
-						return
-					end
-					Leviathan.NoclipConn = game:GetService("RunService").Stepped:Connect(function()
-						if os.clock() - (Leviathan.NoclipAt or 0) > 1.5 then
-							Leviathan.NoclipConn:Disconnect()
-							Leviathan.NoclipConn = nil
-							return
-						end
-						local b = Leviathan.NoclipBoat
-						if b and b.Parent then
-							for _, p in b:GetDescendants() do
-								if p:IsA("BasePart") and p.CanCollide then
-									p.CanCollide = false
-								end
-							end
-						end
-						local ch = Players2.LocalPlayer.Character
-						if ch then
-							for _, p in ch:GetDescendants() do
-								if p:IsA("BasePart") and p.CanCollide then
-									p.CanCollide = false
-								end
-							end
-						end
-					end)
-				end
-
 				Leviathan.FindLeviathan = function(arg)
-					local v16, v17, v18 = andepzaiHub.GetBody()
-
-					if v18 then
-						local v19 = v17
-						local v20 = v18
-						local hostBoat, hostPlayer, hostWanted = Leviathan.FindHostBoat()
-						if hostWanted and not hostBoat then
-							return "Picked multi player has no boat out"
-						end
-						if hostBoat then
-							local helm = hostBoat:FindFirstChild("VehicleSeat") or hostBoat:FindFirstChildWhichIsA("VehicleSeat", true)
-							if helm and helm.Occupant and helm.Occupant ~= v19 then
-								return hostPlayer.Name .. " is at the helm"
-							end
-						end
-						local v21 = hostBoat or fn9()
-						local seatPart = v19.SeatPart
-						local vehicleSeat
-
-						if seatPart then
-							if v21 then
-							if seatPart:IsDescendantOf(v21) and (not hostBoat or seatPart:IsA("VehicleSeat")) then
-								local v22 = v21
-								local v23 = Leviathan.Gate()
-
-									if v23 then
-										if fn10(v23, seatPart.Position) > 250 then
-											arg.Progress = "Gate"
-											arg.Log("Sail To Gate")
-											Leviathan.SailSmooth(arg, v22, v23, Leviathan.Never)
-											return
-										end
-
-										local v24 = Leviathan.Watcher()
-
-										if not (v24 and not Leviathan.LeviathanTarget()) then
-											return andepzaiHub.Wait(arg, 1)
-										end
-
-										hunt2.Leave()
-										andepzaiHub.Talk(
-											arg,
-											v24:GetPivot().Position,
-											"Frozen Watcher",
-											"OpenLeviathanGate"
-										)
-										andepzaiHub.Wait(arg, 3)
-										return
-									end
-
-									if not arg.SpyNoted then
-										arg.SpyNoted = true
-										arg.Log("Spy Stage " .. tostring(andepzaiHub.Invoke("InfoLeviathan", "1")))
-									end
-
-									if seatPart.Position.Y > Leviathan.LeviSettings.MaxY then
-										arg.Log("Boat Down To Sea")
-										local rotation = seatPart.CFrame.Rotation
-										seatPart.CFrame = CFrame.new(
-											seatPart.Position.X,
-											Leviathan.LeviSettings.SeaY,
-											seatPart.Position.Z
-										) * rotation
-										seatPart.AssemblyLinearVelocity = Vector3.zero
-										andepzaiHub.Wait(arg, 0.3)
-										return
-									end
-
-									Leviathan.Noclip(v22)
-									arg.SailFrom = arg.SailFrom or os.clock()
-									local sailFrom = arg.SailFrom
-									arg.Progress = "Sail " .. math.floor((os.clock() - sailFrom) / 60) .. "m"
-									arg.Log("Sail To Find")
-
-									fn33(WorldData.endlessSeaPoint, arg.Token, {
-										Boat = v22,
-										BoatKey = v22.Name,
-										StaysSeated = true,
-										Smooth = true,
-										Flat = true,
-										CruiseHeight = Leviathan.LeviSettings.SeaY,
-										Speed = Leviathan.LeviSettings.Speed,
-										ShouldStop = function()
-											return Leviathan.GateUp()
-												or seatPart.Position.Y > Leviathan.LeviSettings.MaxY
-										end,
-									})
-
-									task.wait(0.2)
-									return
-								end
-
-								vehicleSeat = v21:FindFirstChild("VehicleSeat")
-
-								if not vehicleSeat then
-									vehicleSeat = v21:FindFirstChildWhichIsA("VehicleSeat", true)
-									if not vehicleSeat then
-										return "Sit on your boat first"
-									end
-								end
-
-								if (vehicleSeat.Position - v20.Position).Magnitude > 300 then
-									arg.Log("Fly To Boat")
-									fn30(vehicleSeat.Position + Vector3.new(0, 15, 0), { Height = 0 })
-									return
-								end
-
-								arg.Log("Sit Boat")
-								fn31(v21, vehicleSeat, v19, v20)
-								return
-							end
-						elseif v21 then
-							vehicleSeat = v21:FindFirstChild("VehicleSeat")
-
-							if vehicleSeat then
-								if (vehicleSeat.Position - v20.Position).Magnitude > 300 then
-									arg.Log("Fly To Boat")
-									fn30(vehicleSeat.Position + Vector3.new(0, 15, 0), { Height = 0 })
-									return
-								end
-
-								arg.Log("Sit Boat")
-								fn31(v21, vehicleSeat, v19, v20)
-								return
-							end
-
-							vehicleSeat = v21:FindFirstChildWhichIsA("VehicleSeat", true)
-
-							if vehicleSeat then
-								if (vehicleSeat.Position - v20.Position).Magnitude > 300 then
-									arg.Log("Fly To Boat")
-									fn30(vehicleSeat.Position + Vector3.new(0, 15, 0), { Height = 0 })
-									return
-								end
-
-								arg.Log("Sit Boat")
-								fn31(v21, vehicleSeat, v19, v20)
-								return
-							end
-						end
-
-						return "Sit on your boat first"
-					end
+				    local character, humanoid, root = andepzaiHub.GetBody()
+				    if not root then return end
+				    local hostBoat, host, wanted = Leviathan.FindHostBoat()
+				    if wanted and not hostBoat then return "Picked multi player has no boat out" end
+				    local boat = hostBoat or fn9()
+				    if not boat then
+				        arg.Log("Get Boat For Leviathan")
+				        return fn33(WorldData.endlessSeaPoint, arg.Token, {
+				            BoatKey = fn32(SeaDodge.seaEventBoat), StaysSeated = true, Smooth = true,
+				            ShouldStop = Leviathan.GateUp,
+				        })
+				    end
+				    local seat = findBoatSeat(boat)
+				    if not seat then return "Boat Seat Not Streamed" end
+				    local occupant = BoatTravel.Occupant(seat)
+				    if hostBoat and occupant ~= nil and tostring(occupant) ~= tostring(Players2.LocalPlayer.UserId) then
+				        return Leviathan.MultiLeviathan(arg)
+				    end
+				    if not isBoatSeated(character, humanoid, seat, root) then
+				        arg.Log("Board " .. boat.Name)
+				        fn31(boat, seat, humanoid, root, {
+				            IsActive = function()
+				                return getgenv().__NuBfFarm == arg.Token and andepzaiHub.IsOn("Auto Find Leviathan")
+				                    and (not wanted or Leviathan.LeviSettings.Host == host.Name)
+				            end,
+				        })
+				        return
+				    end
+				    local gate = Leviathan.Gate()
+				    if gate then
+				        arg.Progress = "Gate"
+				        if fn10(gate, seat.Position) > 250 then
+				            arg.Log("Sail To Gate")
+				            return Leviathan.SailSmooth(arg, boat, gate, function()
+				                return Leviathan.LeviathanTarget() ~= nil or Leviathan.Gate() ~= gate
+				            end)
+				        end
+				        local watcher = Leviathan.Watcher()
+				        if watcher and not Leviathan.LeviathanTarget() then
+				            hunt2.Leave()
+				            andepzaiHub.Talk(arg, watcher:GetPivot().Position, "Frozen Watcher", "OpenLeviathanGate")
+				            return andepzaiHub.Wait(arg, 3)
+				        end
+				        return andepzaiHub.Wait(arg, 1)
+				    end
+				    if not arg.SpyNoted then
+				        arg.SpyNoted = true
+				        arg.Log("Spy Stage " .. tostring(andepzaiHub.Invoke("InfoLeviathan", "1")))
+				    end
+				    arg.SailFrom = arg.SailFrom or os.clock()
+				    arg.Progress = "Sail " .. math.floor((os.clock() - arg.SailFrom) / 60) .. "m"
+				    arg.Log("Sail To Find")
+				    return fn33(WorldData.endlessSeaPoint, arg.Token, {
+				        Boat = boat, BoatKey = boat.Name, StaysSeated = true, Smooth = true, Flat = true,
+				        CruiseHeight = Leviathan.LeviSettings.SeaY, Speed = Leviathan.LeviSettings.Speed,
+				        ShouldStop = function()
+				            return Leviathan.GateUp() or Leviathan.LeviathanTarget() ~= nil
+				                or (wanted and Leviathan.LeviSettings.Host ~= host.Name)
+				        end,
+				    })
 				end
 
 				Leviathan.FindHostBoat = function()
@@ -64751,8 +64891,13 @@ then
 					end
 
 					Leviathan.FindDrives = function()
-						local _, _, wanted = Leviathan.FindHostBoat()
-						return wanted and andepzaiHub.IsOn("Auto Find Leviathan") and Leviathan.FindReady() ~= nil
+						local boat, _, wanted = Leviathan.FindHostBoat()
+						if not wanted or not boat or not andepzaiHub.IsOn("Auto Find Leviathan") then return false end
+						local seat = findBoatSeat(boat)
+						if not seat then return false end
+						local occupant = BoatTravel.Occupant(seat)
+						return (occupant == nil or tostring(occupant) == tostring(Players2.LocalPlayer.UserId))
+							and Leviathan.FindReady() ~= nil
 					end
 
 					Leviathan.FindReady = function()
@@ -64782,203 +64927,108 @@ then
 				end
 
 				Leviathan.HostBoat = function()
-					if Leviathan.LeviSettings.Host then
-						local v16 = Players2:FindFirstChild(Leviathan.LeviSettings.Host)
-
-						if v16 then
-							local children, v17, v18 = workspace.Boats:GetChildren()
-
-							for _, v21 in children, v17, v18 do
-								local owner = v21:FindFirstChild("Owner")
-
-								if owner then
-									local v25 = owner
-
-									if v25.Value == v16 then
-										return v21, v16
-									end
-								end
-							end
-
-							return nil, v16
-						end
-					end
+				    local selected = Leviathan.LeviSettings.Host
+				    local host = selected and Players2:FindFirstChild(selected)
+				    if not host then return nil, nil end
+				    return BoatTravel.FindBoat(host), host
 				end
 
-				Leviathan.FreeSeat = function(arg, arg2)
-					for _, v16 in arg:GetDescendants() do
-						if v16:IsA("Seat") then
-							if v16.Parent.Name == "Harpoon" then
-								continue
-							end
-
-							if not v16.Occupant then
-								return v16
-							end
-
-							if v16.Occupant == arg2 then
-								return v16
-							end
-							continue
-						end
-					end
+				Leviathan.FreeSeat = function(boat, humanoid)
+				    return BoatTravel.FreeSeat(boat, humanoid)
 				end
 
 				Leviathan.HostHarpoon = function(arg, heart, boat, host)
-					local inside = heart:FindFirstChild("Inside")
-					local cube = heart:FindFirstChild("Cube")
-					if not (inside and cube) then
-						return false
-					end
-					if inside:GetAttribute("Harpooned") then
-						Leviathan.HeartAligned = nil
-						arg.Log("Heart Harpooned")
-						return true, "Heart harpooned"
-					end
-					local harpoon = boat:FindFirstChild("Harpoon")
-					local harpoonSeat = harpoon and harpoon:FindFirstChild("Seat")
-					if not harpoonSeat then
-						return true, host.Name .. " boat has no Harpoon"
-					end
-					local helm = boat:FindFirstChild("VehicleSeat") or boat:FindFirstChildWhichIsA("VehicleSeat", true)
-					if not helm then
-						return true, host.Name .. " boat has no VehicleSeat"
-					end
-					local _, humanoid, rootPart = andepzaiHub.GetBody()
-					if not rootPart then
-						return true
-					end
-					if not boat:GetAttribute("AZNoclip") then
-						boat:SetAttribute("AZNoclip", true)
-						for _, part in boat:GetDescendants() do
-							if part:IsA("BasePart") and part.CanCollide then
-								part.CanCollide = false
-							end
-						end
-					end
-					local goal = Vector3.new(cube.Position.X, boat:GetPivot().Position.Y, cube.Position.Z + 300)
-					local aligned = Leviathan.HeartAligned == boat and fn10(helm.Position, goal) < 120
-					if not aligned then
-						Leviathan.HeartAligned = nil
-						if humanoid.SeatPart ~= helm then
-							if helm.Occupant and helm.Occupant ~= humanoid then
-								arg.Log(host.Name .. " Is Driving, Wait In Range")
-								return true, host.Name .. " is at the helm, waiting to get in range"
-							end
-							if (helm.Position - rootPart.Position).Magnitude > 300 then
-								arg.Log("Fly To " .. host.Name .. " Helm")
-								fn30(helm.Position + Vector3.new(0, 15, 0), { Height = 0 })
-								return true
-							end
-							arg.Log("Sit " .. host.Name .. " Helm")
-							fn31(boat, helm, humanoid, rootPart)
-							return true
-						end
-						arg.Log("Tween " .. host.Name .. " Boat To Heart")
-						local dist = (goal - helm.Position).Magnitude
-						if dist > 5 then
-							local tween = game:GetService("TweenService"):Create(helm,
-								TweenInfo.new(dist / 150, Enum.EasingStyle.Quad),
-								{ CFrame = CFrame.new(goal) * (helm.CFrame - helm.CFrame.Position) })
-							tween:Play()
-							while tween.PlaybackState == Enum.PlaybackState.Playing do
-								if heart.Parent == nil or inside:GetAttribute("Harpooned") or humanoid.SeatPart ~= helm then
-									tween:Cancel()
-									break
-								end
-								task.wait(0.1)
-							end
-						end
-						if heart.Parent and humanoid.SeatPart == helm then
-							andepzaiHub.Wait(arg, 1)
-							local pos = boat:GetPivot().Position
-							pcall(function()
-								boat:PivotTo(CFrame.lookAt(pos, Vector3.new(inside.Position.X, pos.Y, inside.Position.Z)))
-							end)
-							Leviathan.HeartAligned = boat
-						end
-						return true
-					end
-					if humanoid.SeatPart == harpoonSeat then
-						arg.Log("Fire Harpoon (" .. host.Name .. " Boat)")
-						andepzaiHub.Invoke("FireHarpoon", 0.78539816339744828, 0.00044342573293783646, harpoon, workspace:GetServerTimeNow())
-						andepzaiHub.Wait(arg, 2)
-						return true
-					end
-					arg.Log("Sit Harpoon (" .. host.Name .. " Boat)")
-					if not HubCore.Approach(harpoonSeat.Position + Vector3.new(0, 3, 0), 15, 6) then
-						return true
-					end
-					rootPart.CFrame = harpoonSeat.CFrame + Vector3.new(0, 3, 0)
-					pcall(harpoonSeat.Sit, harpoonSeat, humanoid)
-					andepzaiHub.Wait(arg, 0.5)
-					return true
+				    local inside, cube = heart:FindFirstChild("Inside"), heart:FindFirstChild("Cube")
+				    if not (inside and cube) then return false end
+				    if inside:GetAttribute("Harpooned") then
+				        Leviathan.HeartAligned = nil
+				        return true, "Heart harpooned"
+				    end
+				    local harpoon = boat:FindFirstChild("Harpoon")
+				    local seat = harpoon and harpoon:FindFirstChild("Seat", true)
+				    if not BoatTravel.ValidSeat(boat, seat) then return true, host.Name .. " boat has no Harpoon seat" end
+				    local character, humanoid, root = andepzaiHub.GetBody()
+				    if not root then return true end
+				    local helm = findBoatSeat(boat)
+				    if not helm then return true, host.Name .. " boat has no helm" end
+				    local goal = Vector3.new(cube.Position.X, helm.Position.Y, cube.Position.Z + 300)
+				    if fn10(helm.Position, goal) > 120 then
+				        local occupant = BoatTravel.Occupant(helm)
+				        if occupant ~= nil and tostring(occupant) ~= tostring(Players2.LocalPlayer.UserId) then
+				            local passenger = Leviathan.FreeSeat(boat, humanoid)
+				            if passenger then fn31(boat, passenger, humanoid, root) end
+				            return true, host.Name .. " is driving; waiting near the heart"
+				        end
+				        arg.Log("Sail " .. host.Name .. " Boat To Heart")
+				        fn33(goal, arg.Token, {
+				            Boat = boat, BoatKey = boat.Name, StaysSeated = true, Smooth = true, Speed = 150,
+				            ShouldStop = function()
+				                return not heart.Parent or inside:GetAttribute("Harpooned")
+				                    or fn10(helm.Position, goal) <= 120
+				            end,
+				        })
+				        return true
+				    end
+				    if not isBoatSeated(character, humanoid, seat, root) then
+				        arg.Log("Sit Harpoon (" .. host.Name .. " Boat)")
+				        local ok, reason = fn31(boat, seat, humanoid, root, {
+				            IsActive = function()
+				                return getgenv().__NuBfFarm == arg.Token and heart.Parent ~= nil
+				                    and not inside:GetAttribute("Harpooned")
+				            end,
+				        })
+				        return true, not ok and reason or nil
+				    end
+				    arg.Log("Fire Harpoon (" .. host.Name .. " Boat)")
+				    andepzaiHub.Invoke("FireHarpoon", 0.78539816339744828, 0.00044342573293783646,
+				        harpoon, workspace:GetServerTimeNow())
+				    andepzaiHub.Wait(arg, 2)
+				    return true
 				end
 
 					Leviathan.MultiLeviathan = function(arg)
-					local v16 = Leviathan.LeviathanTarget()
-						if v16 then
-							return Leviathan.LeviathanFight(arg, v16)
-						end
-						local v17, v18 = Leviathan.HostBoat()
-
-						if not v18 then
-							return "Pick a player in Select Multi Target"
-						end
-
-						local heart = v4.Map:FindFirstChild("FrozenHeart")
-						if heart and v17 and Leviathan.LeviSettings.AutoHarpoon then
-							local handled, status = Leviathan.HostHarpoon(arg, heart, v17, v18)
-							if handled then
-								return status
-							end
-						end
-
-					local v19, v20, v21 = andepzaiHub.GetBody()
-
-					if not v21 then
-						return
+					    local target = Leviathan.LeviathanTarget()
+					    if target then return Leviathan.LeviathanFight(arg, target) end
+					    local boat, host = Leviathan.HostBoat()
+					    if not host then return "Pick a player in Select Multi Target" end
+					    if not boat then
+					        arg.Log("Wait " .. host.Name .. " Boat")
+					        return andepzaiHub.Wait(arg, 1)
+					    end
+					    local map = v4:FindFirstChild("Map")
+					    local heart = map and map:FindFirstChild("FrozenHeart")
+					    if heart and Leviathan.LeviSettings.AutoHarpoon then
+					        local handled, status = Leviathan.HostHarpoon(arg, heart, boat, host)
+					        if handled then return status end
+					    end
+					    local character, humanoid, root = andepzaiHub.GetBody()
+					    if not root then return end
+					    local currentSeat = BoatTravel.CurrentSeat(character, humanoid)
+					    if BoatTravel.ValidSeat(boat, currentSeat) and BoatTravel.IsSeated(character, humanoid, currentSeat, root) then
+					        v3(nil)
+					        arg.Log("Riding " .. host.Name)
+					        return andepzaiHub.Wait(arg, 0.5)
+					    end
+					    local seat = Leviathan.FreeSeat(boat, humanoid)
+					    if not seat then
+					        arg.Log("No Free Passenger Seat On " .. host.Name .. " Boat")
+					        return andepzaiHub.Wait(arg, 1)
+					    end
+					    if (seat.Position - root.Position).Magnitude > 40 then
+					        arg.Log("Fly To " .. host.Name .. " Boat")
+					        fn30(seat.Position + Vector3.new(0, 3, 0), { Height = 0 })
+					        return andepzaiHub.Wait(arg, 0.1)
+					    end
+					    arg.Log("Sit " .. host.Name .. " Boat")
+					    local ok, reason = fn31(boat, seat, humanoid, root, {
+					        IsActive = function()
+					            return getgenv().__NuBfFarm == arg.Token and Leviathan.LeviSettings.Host == host.Name
+					                and andepzaiHub.IsOn("Start Multi Leviathan") and boat.Parent ~= nil
+					        end,
+					    })
+					    if not ok then arg.Log("Board " .. host.Name .. ": " .. tostring(reason)) end
+					    return andepzaiHub.Wait(arg, 0.2)
 					end
-
-					local v22 = v20
-					local v23 = v21
-
-					if v17 then
-						if v22.SeatPart and v22.SeatPart:IsDescendantOf(v17) then
-							arg.Log("Riding " .. v18.Name)
-							return andepzaiHub.Wait(arg, 1)
-						end
-
-						local v24 = Leviathan.FreeSeat(v17, v22)
-						local position
-
-						if v24 then
-							position = v24.Position
-
-							if not ((position - v23.Position).Magnitude > 40) then
-								arg.Log("Sit " .. v18.Name .. " Boat")
-								fn31(v17, v24, v22, v23)
-								return
-							end
-						else
-							position = v17:GetPivot().Position + Vector3.new(0, 8, 0)
-
-							if not ((position - v23.Position).Magnitude > 40) then
-								arg.Log("Stand On " .. v18.Name .. " Boat")
-								v3(nil)
-								v23.CFrame = CFrame.new(position)
-								return andepzaiHub.Wait(arg, 0.5)
-							end
-						end
-
-						arg.Log("Fly To " .. v18.Name .. " Boat")
-						fn30(position + Vector3.new(0, 4, 0), { Height = 0 })
-						return
-					end
-
-					arg.Log("Wait " .. v18.Name .. " Boat")
-					return andepzaiHub.Wait(arg, 1)
-				end
 
 				Leviathan.Players = function()
 					local tbl39 = {}
@@ -71903,7 +71953,7 @@ then
 				end,
 				OwnSeat = function()
 					local v = fn9()
-					return v, v and v:FindFirstChildWhichIsA("VehicleSeat", true)
+					return v, v and findBoatSeat(v)
 				end,
 				RoughSea = function(arg)
 					local rainEmitterPart = v4._WorldOrigin:FindFirstChild("RainEmitterPart")
@@ -72080,62 +72130,33 @@ then
 					end
 				end,
 				Tow = function(arg)
-					if not SharkHunter.Harpooned() then
-						return "Heart delivered or lost"
-					end
-
-					local v, v15 = SharkHunter.OwnSeat()
-
-					if not v15 then
-						return "Need your Beast Hunter"
-					end
-
-					local v16, v17 = andepzaiHub.GetBody()
-
-					if not v17 then
-						return
-					end
-
-					local v18 = v17
-
-					if v18.SeatPart == v15 then
-						local v19 = fn10(tbl20.Spots.Tiki, v15.Position)
-						local throttleFloat
-
-						if v19 < 150 then
-							throttleFloat = 0
-						else
-							throttleFloat = 1
-						end
-
-						v15.ThrottleFloat = throttleFloat
-						local throttle
-
-						if v19 < 150 then
-							throttle = 0
-						else
-							throttle = 1
-						end
-
-						v15.Throttle = throttle
-						if v19 < 150 then
-							arg.Log("At Tiki")
-							return andepzaiHub.Wait(arg, 2)
-						end
-						arg.Log("Tow Heart " .. math.floor(v19))
-						v15.MaxSpeed = tbl21.SpeedValue
-						SharkHunter.Face(v, tbl20.Spots.Tiki)
-						andepzaiHub.Wait(arg, 0.2)
-						return
-					end
-
-					local v19 = v18
-					if not andepzaiHub.MoveTo(arg, v15.Position + Vector3.new(0, 4, 0), "Boat", 10) then
-						return
-					end
-
-					pcall(v15.Sit, v15, v19)
-					return andepzaiHub.Wait(arg, 0.5)
+				    if not SharkHunter.Harpooned() then return "Heart delivered or lost" end
+				    local boat, seat = SharkHunter.OwnSeat()
+				    if not seat then return "Need your Beast Hunter" end
+				    local character, humanoid, root = andepzaiHub.GetBody()
+				    if not root then return end
+				    if not isBoatSeated(character, humanoid, seat, root) then
+				        arg.Log("Board Heart Boat")
+				        fn31(boat, seat, humanoid, root, {
+				            IsActive = function()
+				                return getgenv().__NuBfFarm == arg.Token and SharkHunter.Harpooned()
+				            end,
+				        })
+				        return
+				    end
+				    local distance = fn10(tbl20.Spots.Tiki, seat.Position)
+				    if distance < 150 then
+				        arg.Log("At Tiki")
+				        return andepzaiHub.Wait(arg, 2)
+				    end
+				    arg.Log("Tow Heart " .. math.floor(distance))
+				    return fn33(tbl20.Spots.Tiki, arg.Token, {
+				        Boat = boat, BoatKey = boat.Name, StaysSeated = true, Smooth = true, Flat = true,
+				        Speed = tbl21.SpeedValue,
+				        ShouldStop = function()
+				            return not SharkHunter.Harpooned() or fn10(tbl20.Spots.Tiki, seat.Position) < 150
+				        end,
+				    })
 				end,
 				EnemyShip = function()
 					local v, v15, v16 = andepzaiHub.GetBody()
