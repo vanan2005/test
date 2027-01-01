@@ -45,7 +45,7 @@ end
 local ScanConfig={
     FolderName="AZ_SCAN_DATA",
     FilePath="andepzai/az_scan.txt",
-    RuntimeSeconds=15,
+    RuntimeSeconds=60,
     MaxLines=4096,
     MaxLineLength=8000,
     MaxWorkspaceText=200000,
@@ -58,12 +58,114 @@ local scanLogValue
 local scanFileWriter=valueOf("writefile")
 local scanFileStatus="writefile unavailable"
 local scanClipboardStatus="not attempted"
+local scanUi={}
+local scanFinished=false
+local scanUiOk=false
+local scanUiMessage="not initialized"
+local finalizeScan
+local startRuntimeWindow
+local runtimeWindowStarted=false
+local runtimeDeadline
 local flushFile
 
 local function clipText(value,limit)
     local text=tostring(value or "")
     if #text<=limit then return text end
     return string.sub(text,1,math.max(0,limit-32)).."\n...[truncated]"
+end
+
+local updateScanUi
+
+local function resolveUiParent()
+    local parent
+    local gethuiFn=valueOf("gethui")
+    if type(gethuiFn)=="function" then pcall(function() parent=gethuiFn() end) end
+    if parent and typeof(parent)~="Instance" then parent=nil end
+    if not parent then
+        pcall(function()
+            local players=game:GetService("Players")
+            local player=players and players.LocalPlayer
+            parent=player and (player:FindFirstChildOfClass("PlayerGui") or player:FindFirstChild("PlayerGui"))
+        end)
+    end
+    if parent and typeof(parent)~="Instance" then parent=nil end
+    if not parent then pcall(function() parent=game:GetService("CoreGui") end) end
+    if parent and typeof(parent)~="Instance" then parent=nil end
+    return parent
+end
+
+local function createScanLabel(parent,name,position,size,text,color,textSize)
+    local label=Instance.new("TextLabel")
+    label.Name=name
+    label.Position=position
+    label.Size=size
+    label.BackgroundTransparency=1
+    label.Text=tostring(text or "")
+    label.TextColor3=color
+    label.TextSize=textSize
+    label.Font=Enum.Font.Gotham
+    label.TextXAlignment=Enum.TextXAlignment.Left
+    label.TextYAlignment=Enum.TextYAlignment.Top
+    label.TextWrapped=true
+    label.Parent=parent
+    return label
+end
+
+local function initializeScanUi()
+    local ok,parent=pcall(resolveUiParent)
+    if not ok or not parent then return false,"no UI parent" end
+    local okCreate,gui=pcall(function()
+        local old=parent:FindFirstChild("AZ_SCAN_UI")
+        if old then old:Destroy() end
+        local screen=Instance.new("ScreenGui")
+        screen.Name="AZ_SCAN_UI"
+        screen.ResetOnSpawn=false
+        screen.IgnoreGuiInset=true
+        screen.DisplayOrder=9999
+        screen.Parent=parent
+
+        local frame=Instance.new("Frame")
+        frame.Name="Panel"
+        frame.Position=UDim2.new(0,20,0,120)
+        frame.Size=UDim2.fromOffset(410,205)
+        frame.BackgroundColor3=Color3.fromRGB(18,22,30)
+        frame.BackgroundTransparency=0.06
+        frame.BorderSizePixel=0
+        frame.Parent=screen
+
+        local corner=Instance.new("UICorner")
+        corner.CornerRadius=UDim.new(0,8)
+        corner.Parent=frame
+
+        local title=createScanLabel(frame,"Title",UDim2.fromOffset(14,10),UDim2.new(1,-28,0,24),"Andepzai Full Scan",Color3.fromRGB(235,240,255),17)
+        title.Font=Enum.Font.GothamBold
+        local status=createScanLabel(frame,"Status",UDim2.fromOffset(14,40),UDim2.new(1,-28,0,24),"STARTING",Color3.fromRGB(115,210,255),14)
+        status.Font=Enum.Font.GothamBold
+        local summary=createScanLabel(frame,"Summary",UDim2.fromOffset(14,70),UDim2.new(1,-28,0,22),"OK: 0 | FAIL: 0 | RUNTIME: 0",Color3.fromRGB(200,210,225),13)
+        local latest=createScanLabel(frame,"Latest",UDim2.fromOffset(14,99),UDim.new(1,-28,0,48),"Waiting for checks...",Color3.fromRGB(220,225,235),12)
+        local hint=createScanLabel(frame,"Hint",UDim2.fromOffset(14,154),UDim2.new(1,-28,0,38),"Run the main script while this panel is visible; previous errors are imported when available.",Color3.fromRGB(155,165,185),11)
+        scanUi={Gui=screen,Panel=frame,Status=status,Summary=summary,Latest=latest,Hint=hint}
+        return screen
+    end)
+    if not okCreate or not gui then return false,"UI creation failed" end
+    return true,"UI.parent -> "..tostring(parent:GetFullName())
+end
+
+updateScanUi=function(kind,text)
+    if not scanUi.Status then return end
+    local remaining=""
+    if not scanFinished and runtimeWindowStarted and runtimeDeadline then
+        remaining=" | "..tostring(math.max(0,math.ceil(runtimeDeadline-os.clock()))).."s"
+    end
+    scanUi.Status.Text=(scanFinished and "DONE" or "SCANNING")..remaining
+    scanUi.Status.TextColor3=(kind=="FAIL" or kind=="RUNTIME") and Color3.fromRGB(255,125,125) or Color3.fromRGB(115,210,255)
+    scanUi.Summary.Text="OK: "..tostring(scanCounts.OK or 0).." | FAIL: "..tostring(scanCounts.FAIL or 0).." | RUNTIME: "..tostring(scanCounts.RUNTIME or 0)
+    scanUi.Latest.Text=clipText(tostring(text or ""),520)
+    if scanFinished then
+        scanUi.Hint.Text="Scan complete. Gửi andepzai/az_scan.txt hoặc copy Workspace.AZ_SCAN_DATA.Log."
+    elseif scanUiMessage~="" then
+        scanUi.Hint.Text=scanUiMessage
+    end
 end
 
 local function setOwnedAttribute(instance,key,value)
@@ -179,6 +281,7 @@ local function line(kind,name,value)
     elseif #scanLines==ScanConfig.MaxLines then
         scanLines[#scanLines+1]="[AZ SCAN][INFO] LOG_LIMIT -> further entries dropped"
     end
+    updateScanUi(kind,text)
     if kind=="FAIL" or kind=="RUNTIME" then warn(text) else print(text) end
 end
 
@@ -192,6 +295,49 @@ local function check(name,fn)
     end)
     if ok then line("OK",name,result) else line("FAIL",name,result) end
     return ok,result
+end
+
+local runtimeConnections={}
+
+local function disconnectRuntimeConnections()
+    for _,connection in ipairs(runtimeConnections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    runtimeConnections={}
+end
+
+finalizeScan=function(reason)
+    if scanFinished then return end
+    scanFinished=true
+    disconnectRuntimeConnections()
+    line("INFO","SUMMARY","INFO="..tostring(scanCounts.INFO or 0).." OK="..tostring(scanCounts.OK or 0).." FAIL="..tostring(scanCounts.FAIL or 0).." RUNTIME="..tostring(scanCounts.RUNTIME or 0))
+    line("INFO","WORKSPACE",workspaceOk and workspaceMessage or ("unavailable: "..tostring(workspaceMessage)))
+    line("INFO","FILE",ScanConfig.FilePath.." -> "..tostring(scanFileStatus))
+    if scanFileStatus~="written" then copyToClipboard() end
+    line("INFO","CLIPBOARD",scanClipboardStatus)
+    line("INFO","END","Full scan complete ("..tostring(reason or "finished").."); gửi nguyên file "..ScanConfig.FilePath.." hoặc toàn bộ [AZ SCAN][FAIL] và [AZ SCAN][RUNTIME]")
+    if scanFileStatus~="written" then copyToClipboard() end
+    flushFile()
+end
+
+startRuntimeWindow=function()
+    if runtimeWindowStarted then return end
+    runtimeWindowStarted=true
+    runtimeDeadline=os.clock()+ScanConfig.RuntimeSeconds
+    task.spawn(function()
+        while not scanFinished and os.clock()<runtimeDeadline do
+            updateScanUi("INFO","Monitoring runtime errors; run the main script while this panel is visible.")
+            task.wait(1)
+        end
+        if not scanFinished then finalizeScan("runtime window ended") end
+    end)
+end
+
+scanUiOk,scanUiMessage=initializeScanUi()
+if scanUiOk then
+    scanUiMessage="Panel ready. Run the main script now; this monitor also imports previous LogService errors when available."
+else
+    scanUiMessage="UI unavailable: "..tostring(scanUiMessage)
 end
 
 line("INFO","START",os.date("!%Y-%m-%dT%H:%M:%SZ"))
@@ -293,11 +439,47 @@ check("UI.parent",function()
     if not parent then parent=game:GetService("CoreGui") end
     if not parent then error("no UI parent") end
     local gui=Instance.new("ScreenGui")
-    gui.Name="AZ_SCAN_UI"
+    gui.Name="AZ_SCAN_PARENT_PROBE"
     gui.ResetOnSpawn=false
     gui.Parent=parent
     task.delay(1,function() pcall(function() gui:Destroy() end) end)
     return parent:GetFullName()
+end)
+
+local function isErrorMessageType(messageType)
+    local name=tostring(messageType or "")
+    return string.find(name,"Error",1,true)~=nil or string.find(name,"error",1,true)~=nil
+end
+
+check("LogService.history",function()
+    local logService=game:GetService("LogService")
+    if not logService or type(logService.GetLogHistory)~="function" then error("GetLogHistory unavailable") end
+    local ok,history=pcall(function() return logService:GetLogHistory() end)
+    if not ok or type(history)~="table" then error(history or "history unavailable") end
+    local imported=0
+    for _,entry in ipairs(history) do
+        local entryOk,message,messageType=pcall(function()
+            return entry.Message,entry.MessageType
+        end)
+        if entryOk and isErrorMessageType(messageType) then
+            imported+=1
+            line("RUNTIME","LogHistory",tostring(message or "").." | "..tostring(messageType))
+        end
+    end
+    return "imported "..tostring(imported).." error messages"
+end)
+
+check("LogService.MessageOut",function()
+    local logService=game:GetService("LogService")
+    if not logService or not logService.MessageOut or type(logService.MessageOut.Connect)~="function" then error("unavailable") end
+    local connection=logService.MessageOut:Connect(function(message,messageType)
+        if isErrorMessageType(messageType) then
+            line("RUNTIME","LogService",tostring(message).." | "..tostring(messageType))
+        end
+    end)
+    runtimeConnections[#runtimeConnections+1]=connection
+    startRuntimeWindow()
+    return "listening "..tostring(ScanConfig.RuntimeSeconds).."s"
 end)
 
 check("ScriptContext.Error",function()
@@ -306,15 +488,12 @@ check("ScriptContext.Error",function()
     local connection=sc.Error:Connect(function(message,trace,scriptObject)
         line("RUNTIME",tostring(message),tostring(scriptObject or "").." | "..tostring(trace or ""))
     end)
-    task.delay(ScanConfig.RuntimeSeconds,function() pcall(function() connection:Disconnect() end) end)
+    runtimeConnections[#runtimeConnections+1]=connection
+    startRuntimeWindow()
     return "listening "..tostring(ScanConfig.RuntimeSeconds).."s"
 end)
 
-line("INFO","SUMMARY","INFO="..tostring(scanCounts.INFO or 0).." OK="..tostring(scanCounts.OK or 0).." FAIL="..tostring(scanCounts.FAIL or 0).." RUNTIME="..tostring(scanCounts.RUNTIME or 0))
-line("INFO","WORKSPACE",workspaceOk and workspaceMessage or ("unavailable: "..tostring(workspaceMessage)))
-line("INFO","FILE",ScanConfig.FilePath.." -> "..tostring(scanFileStatus))
-if not fileReady then copyToClipboard() end
-line("INFO","CLIPBOARD",scanClipboardStatus)
-line("INFO","END","Full scan complete; gửi nguyên file "..ScanConfig.FilePath.." hoặc toàn bộ [AZ SCAN][FAIL] và [AZ SCAN][RUNTIME]")
-if not fileReady then copyToClipboard() end
-flushFile()
+line("INFO","CHECKS","Initial checks complete; runtime monitor is active for "..tostring(ScanConfig.RuntimeSeconds).."s")
+if not runtimeWindowStarted then
+    startRuntimeWindow()
+end
