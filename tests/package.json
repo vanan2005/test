@@ -1,0 +1,7 @@
+{
+  "name": "andepzai-boat-regressions",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node boat-travel.test.mjs" },
+  "devDependencies": { "luau-parser": "1.4.0", "luau-web": "1.5.1" }
+}
