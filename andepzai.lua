@@ -1784,7 +1784,7 @@ STATE.Cleanup=function()
         "__AZ_SetDodgeMobs","__AZ_DodgeMobsPending","__AZ_SetFarmEnabled","__AZ_StartFarmPending",
         "__AZ_QueueReload","__AZ_AutoLoadScript","__AZ_ZFlush","__andepzaiFps","__andepzaiFpsValue","__AZ_LeviHold","__AZ_LowSpec",
         "__AZ_TaskWait","__AZ_CustomMoveController","__AZ_SetSeaEventKinds","__AZ_SetSeaEventZone","__AZ_SetSeaEventBoat",
-        "__AZ_SetSeaEventWeapons","__AZ_SetSeaEventEnabled",
+        "__AZ_SetSeaEventWeapons","__AZ_SetSeaEventEnabled","__AZ_SetSeaRepair","__AZ_SeaRepairToken",
         "__AZ_BoatTravelStop",
         "__AZ_LegacySeaBridge",
         "__AZ_EquipSelectedWeapon","__AZ_WeaponEquipPending","__AZ_SetWeapon","__AZ_WeaponAutomation","__AZ_ManualWeapon","__AZ_RestoreSelectedWeapon",
@@ -11459,6 +11459,10 @@ FarmingSeaEventSection.CreateToggle(
     { Title = "Auto Repair Ur Ship", Desc = nil, Default = Settings["Auto Repair Ur Ship"] or false },
     function(_)
         SaveSettings("Auto Repair Ur Ship", _)
+        local setRepair = getgenv().__AZ_SetSeaRepair
+        if type(setRepair) == "function" then
+            pcall(setRepair, _ == true)
+        end
     end
 )
 end)
@@ -50732,6 +50736,89 @@ then
 							return on
 						end
 
+						local function repairCurrentBoat()
+							local players = game:GetService("Players")
+							local player = players.LocalPlayer
+							local character = player and player.Character
+							local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+							local boat
+							local seat = humanoid and humanoid.SeatPart
+							if seat then
+								boat = seat:FindFirstAncestorOfClass("Model")
+							end
+							local boats = game:GetService("Workspace"):FindFirstChild("Boats")
+							if not boat and boats then
+								for _, candidate in ipairs(boats:GetChildren()) do
+									if candidate:IsA("Model") then
+										local owner = candidate:FindFirstChild("Owner", true)
+										local value = owner and owner.Value
+										local ownerName = typeof(value) == "Instance" and value:IsA("Player")
+											and value.Name or (value ~= nil and tostring(value) or nil)
+										if ownerName == player.Name or ownerName == tostring(player.UserId) then
+											boat = candidate
+											break
+										end
+									end
+								end
+							end
+							if not boat or not character or not humanoid then return false end
+							local current, maximum
+							local gui = player:FindFirstChildOfClass("PlayerGui")
+							local bar = gui and gui:FindFirstChild("Main")
+							bar = bar and bar:FindFirstChild("BottomHUDList")
+							bar = bar and bar:FindFirstChild("ShipHealthBar")
+							local label = bar and bar:FindFirstChild("TextLabel", true)
+							if label then
+								local a, b = string.match(tostring(label.Text or ""), "([%d,]+)%s*/%s*([%d,]+)")
+								current = a and tonumber((a:gsub(",", "")))
+								maximum = b and tonumber((b:gsub(",", "")))
+							end
+							local health = boat:FindFirstChild("Health", true)
+							local maxHealth = boat:FindFirstChild("MaxHealth", true)
+							if not current and health then pcall(function() current = tonumber(health.Value) end) end
+							if not maximum and maxHealth then pcall(function() maximum = tonumber(maxHealth.Value) end) end
+							if not current or not maximum or current >= maximum then return false end
+							if humanoid.SeatPart then humanoid.Sit = false end
+							local hammer = character:FindFirstChild("_RepairHammer")
+							if not hammer then
+								local rs = game:GetService("ReplicatedStorage")
+								local remotes = rs:FindFirstChild("Remotes")
+								local subclass = remotes and remotes:FindFirstChild("SubclassNetwork")
+								local use = subclass and subclass:FindFirstChild("UseSubclass")
+								if use and type(use.InvokeServer) == "function" then
+									pcall(function() use:InvokeServer({ Action = "RequestHammer" }) end)
+								end
+								return true
+							end
+							local down = hammer:FindFirstChild("M1Down")
+							if down and type(down.FireServer) == "function" and not hammer:GetAttribute("Repairing") then
+								if hammer.Parent ~= character then pcall(function() humanoid:EquipTool(hammer) end) end
+								pcall(function() down:FireServer("Default") end)
+								return true
+							end
+						return false
+					end
+						getgenv().__AZ_SetSeaRepair = function(enabled)
+							local on = enabled == true
+							SeaDodge.autoRepair = on
+							local env = getgenv()
+							if not on then
+								env.__AZ_SeaRepairToken = nil
+								return false
+							end
+							if env.__AZ_SeaRepairToken then return true end
+							local token = {}
+							env.__AZ_SeaRepairToken = token
+							task.spawn(function()
+								while env.__AZ_SeaRepairToken == token and env.__AZ_ZAlive ~= false and SeaDodge.autoRepair do
+									pcall(repairCurrentBoat)
+									task.wait(1.25)
+								end
+								if env.__AZ_SeaRepairToken == token then env.__AZ_SeaRepairToken = nil end
+							end)
+							return true
+						end
+
 						-- Apply an existing legacy config once, after all bridge
 						-- functions exist.  Empty saved selections stay empty.
 						do
@@ -50810,6 +50897,19 @@ then
 						end
 					)
 				end
+
+				UiHelpers.Add(ui.Section, "Toggle", {
+					Name = "Auto Shipwright",
+					Vietnamese = "Tự Sửa Thuyền",
+					Desc = "Request the repair hammer and repair only when the loaded boat health is below maximum",
+					Flag = "AutoSeaRepair",
+					Default = false,
+					Callback = function(arg)
+						SeaDodge.autoRepair = arg == true
+						local setRepair = getgenv().__AZ_SetSeaRepair
+						if type(setRepair) == "function" then pcall(setRepair, arg == true) end
+					end,
+				})
 
 				UiHelpers.SkillRows(
 					ui.SeaSkill,
