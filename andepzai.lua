@@ -19052,6 +19052,17 @@ then
 						end
 
 						table.clear(arg.pc)
+						-- If the physics controller needed a recovery BodyVelocity, release it
+						-- together with the normal LinearVelocity/AlignOrientation objects.
+						if arg.bv then
+							local fly = genv.__AZ_FlyMove
+							if fly and type(fly.CharRelease) == "function" then
+								pcall(fly.CharRelease, arg.bv)
+							else
+								pcall(function() arg.bv:Destroy() end)
+							end
+							arg.bv = nil
+						end
 						local h = arg.h
 
 						if h then
@@ -19375,6 +19386,59 @@ then
                         if T.Magnitude > 0.001 then
                             travelVelocity = T.Unit * math.min(a, g / math.max(s, 1 / 240))
                         end
+
+                        -- Banana/RealKid-style recovery: keep the normal physics
+                        -- flight first, then recover only when the root really
+                        -- stops advancing. This prevents an infinite "Moving"
+                        -- state when LinearVelocity loses ownership after a
+                        -- respawn, seat release, or streamed map change.
+                        local moveNow = os.clock()
+                        if not Y.wpos or (O.Position - Y.wpos).Magnitude >= 3 then
+                            Y.wpos = O.Position
+                            Y.wat = moveNow
+                            Y.wretries = 0
+                            if Y.bv then
+                                local fly = genv.__AZ_FlyMove
+                                if fly and type(fly.CharRelease) == "function" then
+                                    pcall(fly.CharRelease, Y.bv)
+                                else
+                                    pcall(function() Y.bv:Destroy() end)
+                                end
+                                Y.bv = nil
+                            end
+                        elseif g > I + 2 and moveNow - (Y.wat or moveNow) >= 1.25 then
+                            Y.wretries = (Y.wretries or 0) + 1
+                            Y.wat = moveNow
+                            Y.wpos = O.Position
+
+                            -- A BodyVelocity is used only as a recovery layer;
+                            -- normal movement remains LinearVelocity based.
+                            if Y.wretries >= 2 then
+                                local fly = genv.__AZ_FlyMove
+                                if fly and type(fly.CharAcquire) == "function" then
+                                    local ok, body = pcall(fly.CharAcquire, O, Y.bv)
+                                    if ok and body then
+                                        Y.bv = body
+                                        body.Velocity = travelVelocity
+                                    end
+                                end
+                            end
+
+                            -- If both physics paths failed for several seconds,
+                            -- make one bounded nudge and let the controller resume.
+                            if Y.wretries >= 4 and T.Magnitude > 0.001 then
+                                local rescueDistance = math.min(g, math.max(I, a * math.max(s, 1 / 240)))
+                                pcall(function()
+                                    O.CFrame = O.CFrame + T.Unit * rescueDistance
+                                    O.AssemblyLinearVelocity = Vector3.zero
+                                    O.AssemblyAngularVelocity = Vector3.zero
+                                end)
+                                Y.wretries = 0
+                                Y.wpos = O.Position
+                                Y.wat = moveNow
+                            end
+                        end
+
                         T = CFrame.lookAt(Vector3.new(0.0, 0.0, 0.0), Y.f, (Vector3.new(0.0, 1.0, 0.0))) + f
                         Y.lv.VectorVelocity, Y.ao.CFrame = travelVelocity, T.Rotation
                         O.AssemblyAngularVelocity = Vector3.new(0.0, 0.0, 0.0)
@@ -46491,6 +46555,9 @@ then
 
 				andepzaiHub.MoveTo = function(arg, arg2, arg3, arg4)
 					local now = os.clock()
+					local lastPosition
+					local lastProgressAt = now
+					local stalledRestarts = 0
 
 					while true do
 						if not andepzaiHub.IsActive(arg) then
@@ -46521,6 +46588,36 @@ then
 
 								if magnitude <= n3 then
 									break
+								end
+
+								local currentPosition = v27.Position
+								local progressNow = os.clock()
+								if not lastPosition or (currentPosition - lastPosition).Magnitude >= 3 then
+									lastPosition = currentPosition
+									lastProgressAt = progressNow
+									stalledRestarts = 0
+								elseif progressNow - lastProgressAt >= 1.5 then
+									stalledRestarts += 1
+									lastProgressAt = progressNow
+									lastPosition = currentPosition
+									v3(nil)
+									if stalledRestarts >= 3 then
+										local character = game:GetService("Players").LocalPlayer.Character
+										local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+										local root = character and character:FindFirstChild("HumanoidRootPart")
+										if humanoid and humanoid.SeatPart then
+											humanoid.Sit = false
+											pcall(humanoid.ChangeState, humanoid, Enum.HumanoidStateType.Jumping)
+										end
+										if root then
+											pcall(function()
+												root.CFrame = root.CFrame + Vector3.new(0, 6, 0)
+												root.AssemblyLinearVelocity = Vector3.zero
+												root.AssemblyAngularVelocity = Vector3.zero
+											end)
+										end
+										stalledRestarts = 0
+									end
 								end
 
 								if not fn34(arg2, v27, arg.Token, arg.Log, arg3 or "Target") then
