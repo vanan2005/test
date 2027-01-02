@@ -5362,6 +5362,16 @@ local function buildAndepzaiWindow()
                 return setmetatable({},{__index=function() return function() return setmetatable({},{__index=function() return function() end end}) end end})
             end
             local function makeSection(pageName,title)
+                -- The extra port is an optional compatibility layer.  Its
+                -- controls are created from a worker coroutine, and Delta
+                -- rejects Roblox Instance access there with
+                -- "lacking capability Plugin".  The main window below owns
+                -- the real controls, so keep this port headless instead of
+                -- creating a second broken copy of every card.
+                local legacyPortUiDisabled = true
+                if legacyPortUiDisabled then
+                    return dead()
+                end
                 -- Legacy aimbot card ("PVP" on the PvP page). Audit: its controls only write G.Hit / G.Target / getgenv().AimPos and
                 -- Settings["Auto Aimbot Gun"], which nothing else in this file reads, and the "Select Player PVP" picker it depends on
                 -- no longer exists. The live aim engine is PvpAim / andepzaiPvpHook (Player > PvP). Only the UI is skipped here: the
@@ -11038,7 +11048,8 @@ function AZSeaEventHealth(model)
         local text = tostring(textLabel.Text)
         local value = string.match(text, "([%d,]+)%s*/") or string.match(text, "([%d,]+)")
         if value then
-            return tonumber(value:gsub(",", ""))
+            local cleanValue = string.gsub(value, ",", "")
+            return tonumber(cleanValue)
         end
     end
     -- Some live SeaBeast models expose no readable health value.  Treat them
@@ -12895,7 +12906,13 @@ end)
 pcall(function()
 BoatSettingSection = SeaEventTab.CreateSection("Boat Setting")
 end)
-local b = table.find({ Enum.Platform.IOS, Enum.Platform.Android }, game:GetService("UserInputService"):GetPlatform())
+local b = false
+pcall(function()
+    -- GetPlatform is not exposed by every mobile executor.  It is only a
+    -- cosmetic flight preference, so a missing RobloxScript capability must
+    -- not abort the complete legacy port.
+    b = table.find({ Enum.Platform.IOS, Enum.Platform.Android }, game:GetService("UserInputService"):GetPlatform()) ~= nil
+end)
 pcall(function()
 FLYING = false
 end)
@@ -17337,13 +17354,12 @@ end)
                     task.wait(.25)
                 end
             end)
-            for _,delay in ipairs({3,8,20}) do
-                task.delay(delay,function()
-                    pcall(revealLate)
-                    pcall(applyOrder)
-                    pcall(compactPages)
-                end)
-            end
+            -- Do the final layout pass on this capable caller thread.  A
+            -- delayed callback is a worker coroutine on Delta and would try
+            -- to create Hub_* Instances without the UI capability.
+            pcall(revealLate)
+            pcall(applyOrder)
+            pcall(compactPages)
         end)
         if not okPort then warn("[Andepzai 1.4] extra port failed: "..tostring(errPort)) STATE.ExtraPortDone=true end
         STATE.Perf.Marks.LegacyPortDone=os.clock()-PERF_T0
@@ -17367,40 +17383,23 @@ end)
         do
             -- Stages run in order BEFORE the menu is shown (they used to run after the island hit 100%).
             if alive() then prog(.95,"Multi race") pcall(addMultiRace) end
-            task.wait(.5)
             if alive() then prog(.96,"Extra tools") pcall(addExtras) end
-            task.wait(.5)
             if alive() then prog(.965,"QuantumOnyx API") pcall(addQuantumApi) end
-            task.wait(.25)
             if alive() then prog(.97,"Extra features") pcall(addExtraPort) end
             -- The legacy port is optional and may keep worker threads alive for the
             -- whole session. It must not block the main menu from appearing.
-            local deadline=math.max(startT+LOAD_TIMEOUT,os.clock()+20)
-            task.spawn(function()
-                local timedOut=false
-                while alive() and not (STATE.ExtraPortDone and genv.__AZ_LegacyDone) do
-                    if os.clock()>=deadline then timedOut=true break end
-                    prog(.98,"Loading late features")
-                    task.wait(.25)
-                end
-                if not alive() then return end
-                if timedOut then
-                    warn("[Andepzai 1.4] late feature load timed out; opening the main menu with a partial load (extraPort="..tostring(STATE.ExtraPortDone)..", legacy="..tostring(genv.__AZ_LegacyDone)..")")
-                    pcall(function()
-                        Runtime.Diagnostics:WarnOnce("LoadGateTimeout","Late features timed out; main menu opened with a partial load")
-                    end)
-                end
-                gateOpen=true
-                for _,p in ipairs(pending) do
-                    task.spawn(function() pcall(p[1],p[2]) end)
-                end
-                pending={}
-                for _,r in ipairs(restore) do task.spawn(function() pcall(r[1].Set,r[2]) end) end
-                restore={}
-                pcall(revealLate)
-                pcall(applyOrder)
-                pcall(compactPages)
-            end)
+            -- Open the late controls immediately on the same capable thread.
+            -- Waiting for the optional legacy worker here used to move the
+            -- following Library:Tab calls into task.spawn, which caused every
+            -- control to fail with "lacking capability Plugin" on mobile.
+            gateOpen=true
+            for _,p in ipairs(pending) do pcall(p[1],p[2]) end
+            pending={}
+            for _,r in ipairs(restore) do pcall(r[1].Set,r[2]) end
+            restore={}
+            pcall(revealLate)
+            pcall(applyOrder)
+            pcall(compactPages)
             prog(.99,"Main menu ready; late features loading")
             task.spawn(function()
                 task.wait(2)
@@ -17412,14 +17411,8 @@ end)
             pcall(revealLate)
             pcall(applyOrder)
             pcall(compactPages)
-            for _,delay in ipairs({1,4}) do
-                task.delay(delay,function()
-                    if not STATE.Alive or genv.__AZ_ZAlive==false then return end
-                    pcall(revealLate)
-                    pcall(applyOrder)
-                    pcall(compactPages)
-                end)
-            end
+            -- No delayed Instance/layout work: the initial layout pass above
+            -- is sufficient and remains on the capable loader thread.
             pcall(function() Library:Tab("Farming") end)
             pcall(function() STATE.OpenPage("farming") end)
             pcall(function() Library:SetStatus(nil) end)
@@ -28497,7 +28490,11 @@ then
 						healthBBG = healthBBG and string.match(healthBBG.Text, "^([%d,]+)/")
 
 						if healthBBG then
-							local value = tonumber(string.gsub(healthBBG, ",", ""))
+							-- string.gsub returns (text, replacementCount).  Passing
+							-- both results to tonumber makes the replacement count become
+							-- the numeric base and crashes every ship scan on mobile.
+							local cleanHealth = string.gsub(healthBBG, ",", "")
+							local value = tonumber(cleanHealth)
 							if value ~= nil then
 								return value
 							end
