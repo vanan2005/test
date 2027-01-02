@@ -1776,6 +1776,7 @@ STATE.Cleanup=function()
     genv.__AZ_BringMaxTargets=nil
     genv.__AZ_BringRadius=nil
     genv.__AZ_BringUntil=0
+    if type(genv.__AZ_SeaCombatStop)=="function" then pcall(genv.__AZ_SeaCombatStop) end
     for _,key in ipairs({"__NuBfFarm","__NuBfStat","__NuBfRand","__NuBfStore","__NuBfFruitShot","__NuBfComboShot","__NuBfBuso","__NuBfGc","__NuBfSt",
         "__andepzaiFixLagWired","__andepzaiFixLagBlocked","__andepzaiFixLagConnections",
         "__AZ_SetLeviathanMultiSegments","__AZ_SetLeviathanSegmentDamage","__AZ_SetLeviathanAutoHeart",
@@ -1784,7 +1785,7 @@ STATE.Cleanup=function()
         "__AZ_SetDodgeMobs","__AZ_DodgeMobsPending","__AZ_SetFarmEnabled","__AZ_StartFarmPending",
         "__AZ_QueueReload","__AZ_AutoLoadScript","__AZ_ZFlush","__andepzaiFps","__andepzaiFpsValue","__AZ_LeviHold","__AZ_LowSpec",
         "__AZ_TaskWait","__AZ_CustomMoveController","__AZ_SetSeaEventKinds","__AZ_SetSeaEventZone","__AZ_SetSeaEventBoat",
-        "__AZ_SetSeaEventWeapons","__AZ_SetSeaEventEnabled","__AZ_SetSeaRepair","__AZ_SeaRepairToken",
+        "__AZ_SetSeaEventWeapons","__AZ_SetSeaEventEnabled","__AZ_SeaCombatStop",
         "__AZ_BoatTravelStop",
         "__AZ_LegacySeaBridge",
         "__AZ_EquipSelectedWeapon","__AZ_WeaponEquipPending","__AZ_SetWeapon","__AZ_WeaponAutomation","__AZ_ManualWeapon","__AZ_RestoreSelectedWeapon",
@@ -2803,10 +2804,6 @@ local function section(page,name,description)
     return entry
 end
 local function control(sectionObj,name,height)
-    if type(sectionObj)~="table" then
-        error("menu section unavailable")
-    end
-    sectionObj.Elements=sectionObj.Elements or {}
     local row=mk("Frame",{Name="Control",BackgroundColor3=C.Row,BackgroundTransparency=.78,
         BorderSizePixel=0,LayoutOrder=#sectionObj.Elements+2,Size=UDim2.new(1,0,0,math.max(height or 47,UIS.TouchEnabled and 55 or 47))},sectionObj.Card)
     round(row,10);liquidSurface(row,"row")
@@ -3715,9 +3712,6 @@ local Tab={}
 Tab.__index=Tab
 local function sec(self)
     if not self.sec then Tab.Seperator(self,self.name) end
-    if type(self.sec)=="table" then
-        self.sec.Elements=self.sec.Elements or {}
-    end
     return self.sec
 end
 local function deadObj() return setmetatable({},{__index=function() return function() return false end end}) end
@@ -4205,7 +4199,7 @@ on(UIS,UIS.InputBegan,function(input,gpe)
     if key and input.KeyCode==key then setWindowVisible(not win.Visible) end
 end)
 
-local function buildAndepzaiIsland()
+do
     local ENV = getgenv()
     local CFG = {
         TITLE = "Andepzai 1.4",
@@ -4480,9 +4474,8 @@ local function buildAndepzaiIsland()
     end)
     render()
 end
-buildAndepzaiIsland()
 
-local function buildAndepzaiWindow()
+do
     local genv=getgenv()
     local Window={Flags={},Connections={},Language="English",Gui=gui,Lite=false,Index={}}
 	Runtime.CleanupManager:AdoptConnectionList(Window.Connections)
@@ -5362,16 +5355,6 @@ local function buildAndepzaiWindow()
                 return setmetatable({},{__index=function() return function() return setmetatable({},{__index=function() return function() end end}) end end})
             end
             local function makeSection(pageName,title)
-                -- The extra port is an optional compatibility layer.  Its
-                -- controls are created from a worker coroutine, and Delta
-                -- rejects Roblox Instance access there with
-                -- "lacking capability Plugin".  The main window below owns
-                -- the real controls, so keep this port headless instead of
-                -- creating a second broken copy of every card.
-                local legacyPortUiDisabled = true
-                if legacyPortUiDisabled then
-                    return dead()
-                end
                 -- Legacy aimbot card ("PVP" on the PvP page). Audit: its controls only write G.Hit / G.Target / getgenv().AimPos and
                 -- Settings["Auto Aimbot Gun"], which nothing else in this file reads, and the "Select Player PVP" picker it depends on
                 -- no longer exists. The live aim engine is PvpAim / andepzaiPvpHook (Player > PvP). Only the UI is skipped here: the
@@ -10504,11 +10487,6 @@ SettingSeaEventSection.CreateToggle(
     },
     function(l)
         SaveSettings("Use Dragonstorm For Sea Event", l)
-        getgenv().__AZ_LeviathanWeaponWanted = l == true and "Dragonstorm" or "M1"
-        local setLeviathanWeapon = getgenv().__AZ_SetLeviathanWeapon
-        if type(setLeviathanWeapon) == "function" then
-            pcall(setLeviathanWeapon, getgenv().__AZ_LeviathanWeaponWanted)
-        end
     end
 )
 end)
@@ -11053,8 +11031,7 @@ function AZSeaEventHealth(model)
         local text = tostring(textLabel.Text)
         local value = string.match(text, "([%d,]+)%s*/") or string.match(text, "([%d,]+)")
         if value then
-            local cleanValue = string.gsub(value, ",", "")
-            return tonumber(cleanValue)
+            return tonumber(value:gsub(",", ""))
         end
     end
     -- Some live SeaBeast models expose no readable health value.  Treat them
@@ -11192,7 +11169,7 @@ function DetectSeaEvents(b)
                     return owner.Value
                 end)
                 if ok and value ~= nil then
-                    if typeof(value) == "Instance" and value:IsA("Player") then ownerName = value.Name else ownerName = tostring(value) end
+                    ownerName = tostring(value)
                 end
             end
             local isOwnBoat = ownerName
@@ -11316,8 +11293,6 @@ function AutoSeabeast()
             getgenv().PathTerrorshark = b
         end
         getgenv().PathSpinBoat = b
-        local isSeaBeast = (b.Parent and b.Parent.Name == "SeaBeasts")
-            or string.find(string.lower(tostring(b.Name)), "seabeast", 1, true) ~= nil
         repeat
             local waitFn=getgenv().__AZ_TaskWait
             if type(waitFn)=="function" then
@@ -11330,7 +11305,7 @@ function AutoSeabeast()
             if not targetPart then
                 break
             end
-            if isSeaBeast or b:FindFirstChildWhichIsA("Humanoid") then
+            if b:FindFirstChildWhichIsA("Humanoid") then
                 if Settings["Use Dragonstorm For Sea Event"] then
                     if Settings["Auto Change Dragonstorm With Skull Guitar"] then
                         if not NameWeapon("Gun") or NameWeapon("Gun") ~= "Dragonstorm" then
@@ -11356,7 +11331,7 @@ function AutoSeabeast()
             else
                 local X = AZSeaEventPart(b)
                 if X then
-                    if isSeaBeast then
+                    if b.Name == "SeaBeast1" then
                         getgenv().PathSeaBeast = b
                         getgenv().AimPos = CFrame.new(X.Position.X, 40, X.Position.Z)
                     else
@@ -11366,7 +11341,7 @@ function AutoSeabeast()
                             t.Character.HumanoidRootPart.Position.Z
                         )
                     end
-                    if Settings["Use Dragonstorm For Sea Event"] and not isSeaBeast then
+                    if Settings["Use Dragonstorm For Sea Event"] and b.Name ~= "SeaBeast1" then
                         if Settings["Auto Change Dragonstorm With Skull Guitar"] then
                             if not NameWeapon("Gun") or NameWeapon("Gun") ~= "Dragonstorm" then
                                 game:GetService("ReplicatedStorage").Remotes.CommF_
@@ -11464,10 +11439,6 @@ FarmingSeaEventSection.CreateToggle(
     { Title = "Auto Repair Ur Ship", Desc = nil, Default = Settings["Auto Repair Ur Ship"] or false },
     function(_)
         SaveSettings("Auto Repair Ur Ship", _)
-        local setRepair = getgenv().__AZ_SetSeaRepair
-        if type(setRepair) == "function" then
-            pcall(setRepair, _ == true)
-        end
     end
 )
 end)
@@ -12917,13 +12888,7 @@ end)
 pcall(function()
 BoatSettingSection = SeaEventTab.CreateSection("Boat Setting")
 end)
-local b = false
-pcall(function()
-    -- GetPlatform is not exposed by every mobile executor.  It is only a
-    -- cosmetic flight preference, so a missing RobloxScript capability must
-    -- not abort the complete legacy port.
-    b = table.find({ Enum.Platform.IOS, Enum.Platform.Android }, game:GetService("UserInputService"):GetPlatform()) ~= nil
-end)
+local b = table.find({ Enum.Platform.IOS, Enum.Platform.Android }, game:GetService("UserInputService"):GetPlatform())
 pcall(function()
 FLYING = false
 end)
@@ -17365,12 +17330,13 @@ end)
                     task.wait(.25)
                 end
             end)
-            -- Do the final layout pass on this capable caller thread.  A
-            -- delayed callback is a worker coroutine on Delta and would try
-            -- to create Hub_* Instances without the UI capability.
-            pcall(revealLate)
-            pcall(applyOrder)
-            pcall(compactPages)
+            for _,delay in ipairs({3,8,20}) do
+                task.delay(delay,function()
+                    pcall(revealLate)
+                    pcall(applyOrder)
+                    pcall(compactPages)
+                end)
+            end
         end)
         if not okPort then warn("[Andepzai 1.4] extra port failed: "..tostring(errPort)) STATE.ExtraPortDone=true end
         STATE.Perf.Marks.LegacyPortDone=os.clock()-PERF_T0
@@ -17388,29 +17354,43 @@ end)
         end
         local function alive() return STATE.Alive and genv.__AZ_ZAlive~=false end
         prog(.94,"Starting features")
-        -- These builders create Roblox Instances. Keep them on the caller's
-        -- capable executor thread; Delta mobile can deny Instance access to a
-        -- nested task.spawn thread and then every menu control fails at once.
-        do
+        task.spawn(function()
             -- Stages run in order BEFORE the menu is shown (they used to run after the island hit 100%).
             if alive() then prog(.95,"Multi race") pcall(addMultiRace) end
+            task.wait(.5)
             if alive() then prog(.96,"Extra tools") pcall(addExtras) end
+            task.wait(.5)
             if alive() then prog(.965,"QuantumOnyx API") pcall(addQuantumApi) end
+            task.wait(.25)
             if alive() then prog(.97,"Extra features") pcall(addExtraPort) end
             -- The legacy port is optional and may keep worker threads alive for the
             -- whole session. It must not block the main menu from appearing.
-            -- Open the late controls immediately on the same capable thread.
-            -- Waiting for the optional legacy worker here used to move the
-            -- following Library:Tab calls into task.spawn, which caused every
-            -- control to fail with "lacking capability Plugin" on mobile.
-            gateOpen=true
-            for _,p in ipairs(pending) do pcall(p[1],p[2]) end
-            pending={}
-            for _,r in ipairs(restore) do pcall(r[1].Set,r[2]) end
-            restore={}
-            pcall(revealLate)
-            pcall(applyOrder)
-            pcall(compactPages)
+            local deadline=math.max(startT+LOAD_TIMEOUT,os.clock()+20)
+            task.spawn(function()
+                local timedOut=false
+                while alive() and not (STATE.ExtraPortDone and genv.__AZ_LegacyDone) do
+                    if os.clock()>=deadline then timedOut=true break end
+                    prog(.98,"Loading late features")
+                    task.wait(.25)
+                end
+                if not alive() then return end
+                if timedOut then
+                    warn("[Andepzai 1.4] late feature load timed out; opening the main menu with a partial load (extraPort="..tostring(STATE.ExtraPortDone)..", legacy="..tostring(genv.__AZ_LegacyDone)..")")
+                    pcall(function()
+                        Runtime.Diagnostics:WarnOnce("LoadGateTimeout","Late features timed out; main menu opened with a partial load")
+                    end)
+                end
+                gateOpen=true
+                for _,p in ipairs(pending) do
+                    task.spawn(function() pcall(p[1],p[2]) end)
+                end
+                pending={}
+                for _,r in ipairs(restore) do task.spawn(function() pcall(r[1].Set,r[2]) end) end
+                restore={}
+                pcall(revealLate)
+                pcall(applyOrder)
+                pcall(compactPages)
+            end)
             prog(.99,"Main menu ready; late features loading")
             task.spawn(function()
                 task.wait(2)
@@ -17422,8 +17402,14 @@ end)
             pcall(revealLate)
             pcall(applyOrder)
             pcall(compactPages)
-            -- No delayed Instance/layout work: the initial layout pass above
-            -- is sufficient and remains on the capable loader thread.
+            for _,delay in ipairs({1,4}) do
+                task.delay(delay,function()
+                    if not STATE.Alive or genv.__AZ_ZAlive==false then return end
+                    pcall(revealLate)
+                    pcall(applyOrder)
+                    pcall(compactPages)
+                end)
+            end
             pcall(function() Library:Tab("Farming") end)
             pcall(function() STATE.OpenPage("farming") end)
             pcall(function() Library:SetStatus(nil) end)
@@ -17436,7 +17422,7 @@ end)
             end
             local isl=genv.AndepzaiIsland
             if type(isl)=="table" and isl.LoadDone then isl.LoadDone(show) else show() end
-        end
+        end)
     end
     pcall(function()
         -- Match the reference hub: attack controls live under Setting Farm,
@@ -17531,9 +17517,7 @@ end)
                             "Menu build timed out; starting with partial UI and continuing late features")
                     end)
                 end
-                -- The file-end call invokes flush on the capable loader thread.
-                -- Do not move it to another task on mobile executors.
-                genv.__AZ_ZFlushPending=true
+                task.spawn(flush)
             end
         end
     end)
@@ -17774,7 +17758,6 @@ end)
     genv.__AZ_ZUI={CreateWindow=function(cfg) return Window end}
     genv.__AZ_ZWindow=Window
 end
-buildAndepzaiWindow()
 end
 
 
@@ -17870,7 +17853,7 @@ then
 			local tbl15, v15, fn30, BossTracker, fn31, fn32, fn33, fn34, fn35, fn36
 			local fn37, fn38, fn39, fn40
 			local findBoatSeat, isServerSeated, isBoatSeated, getServerSeatUtil
-			local BoatTravel
+			local BoatTravel, SeaCombat
 
 			do
 				pcall(function()
@@ -19057,17 +19040,6 @@ then
 						end
 
 						table.clear(arg.pc)
-						-- If the physics controller needed a recovery BodyVelocity, release it
-						-- together with the normal LinearVelocity/AlignOrientation objects.
-						if arg.bv then
-							local fly = genv.__AZ_FlyMove
-							if fly and type(fly.CharRelease) == "function" then
-								pcall(fly.CharRelease, arg.bv)
-							else
-								pcall(function() arg.bv:Destroy() end)
-							end
-							arg.bv = nil
-						end
 						local h = arg.h
 
 						if h then
@@ -19391,59 +19363,6 @@ then
                         if T.Magnitude > 0.001 then
                             travelVelocity = T.Unit * math.min(a, g / math.max(s, 1 / 240))
                         end
-
-                        -- Banana/RealKid-style recovery: keep the normal physics
-                        -- flight first, then recover only when the root really
-                        -- stops advancing. This prevents an infinite "Moving"
-                        -- state when LinearVelocity loses ownership after a
-                        -- respawn, seat release, or streamed map change.
-                        local moveNow = os.clock()
-                        if not Y.wpos or (O.Position - Y.wpos).Magnitude >= 3 then
-                            Y.wpos = O.Position
-                            Y.wat = moveNow
-                            Y.wretries = 0
-                            if Y.bv then
-                                local fly = genv.__AZ_FlyMove
-                                if fly and type(fly.CharRelease) == "function" then
-                                    pcall(fly.CharRelease, Y.bv)
-                                else
-                                    pcall(function() Y.bv:Destroy() end)
-                                end
-                                Y.bv = nil
-                            end
-                        elseif g > I + 2 and moveNow - (Y.wat or moveNow) >= 1.25 then
-                            Y.wretries = (Y.wretries or 0) + 1
-                            Y.wat = moveNow
-                            Y.wpos = O.Position
-
-                            -- A BodyVelocity is used only as a recovery layer;
-                            -- normal movement remains LinearVelocity based.
-                            if Y.wretries >= 2 then
-                                local fly = genv.__AZ_FlyMove
-                                if fly and type(fly.CharAcquire) == "function" then
-                                    local ok, body = pcall(fly.CharAcquire, O, Y.bv)
-                                    if ok and body then
-                                        Y.bv = body
-                                        body.Velocity = travelVelocity
-                                    end
-                                end
-                            end
-
-                            -- If both physics paths failed for several seconds,
-                            -- make one bounded nudge and let the controller resume.
-                            if Y.wretries >= 4 and T.Magnitude > 0.001 then
-                                local rescueDistance = math.min(g, math.max(I, a * math.max(s, 1 / 240)))
-                                pcall(function()
-                                    O.CFrame = O.CFrame + T.Unit * rescueDistance
-                                    O.AssemblyLinearVelocity = Vector3.zero
-                                    O.AssemblyAngularVelocity = Vector3.zero
-                                end)
-                                Y.wretries = 0
-                                Y.wpos = O.Position
-                                Y.wat = moveNow
-                            end
-                        end
-
                         T = CFrame.lookAt(Vector3.new(0.0, 0.0, 0.0), Y.f, (Vector3.new(0.0, 1.0, 0.0))) + f
                         Y.lv.VectorVelocity, Y.ao.CFrame = travelVelocity, T.Rotation
                         O.AssemblyAngularVelocity = Vector3.new(0.0, 0.0, 0.0)
@@ -19760,7 +19679,7 @@ then
 						-- event is already present.
 						local humanoidRootPart = arg:FindFirstChild("HumanoidRootPart")
 							or arg:FindFirstChild("RootPart")
-							or (arg:IsA("Model") and arg.PrimaryPart)
+							or arg.PrimaryPart
 							or arg:FindFirstChildWhichIsA("BasePart")
 						local flag6 = humanoid ~= nil
 
@@ -23385,6 +23304,296 @@ then
 				    return travel
 				end)()
 				-- AZ_BOAT_TRAVEL_END
+
+				-- AZ_SEA_COMBAT_BEGIN
+				SeaCombat = (function()
+				    local combat = {
+				        Schema = {
+				            Build = "unknown; user-supplied reference snapshot",
+				            Kind = "Roblox instance names, attributes and world-space studs; no memory offsets",
+				            Source = "banana_deobfuscated_v3.luau:ShipHealth/EnemyShips/DetectSeaEvents/SeaTargetGone/DetectLeviathan/HitLeviathan/DistanceFindLeviathan",
+				            Folders = { "Enemies", "SeaEvents", "Boats", "SeaBeasts" },
+				            BoatsFolder = "Boats", BeastName = "SeaBeast1", NpcShipAttribute = "NpcShip",
+				            HealthName = "Health", HealthGui = "HealthBBG", EngineName = "Engine",
+				            RootNames = { "HumanoidRootPart", "RootPart" },
+				            HeadName = "Leviathan", TailName = "Leviathan Tail", SegmentName = "Leviathan Segment",
+				            SegmentAttribute = "SegmentId", ArmoredAttribute = "Armored", TailEnabledAttribute = "HealthEnabled",
+				            HitboxName = "Hitbox11", SegmentIds = { 2, 3, 4 },
+				            HeadStandY = 140, SegmentStandY = 142, AttackRange = 400,
+				            BeastMinMaxHealth = 90000, ThrownY = -10000, StuckSeconds = 10,
+				            DetectRange = 2000, FarRange = 6000, BeastAimY = 40,
+				            Priorities = { "Sea Beast", "Terrorshark", "Ship", "Shark", "Piranha" },
+				            MobKinds = { Terrorshark = "Terrorshark", Shark = "Shark", Piranha = "Piranha",
+				                ["Fish Crew Member"] = "Shark", ["Haunted Crew Member"] = "Shark" },
+				            Brigades = { PirateBrigade = true, PirateGrandBrigade = true },
+				            DamagePath = { "Main", "DmgCounter", "Text" },
+				            DamageSource = "banana_deobfuscated_v3.luau:LeviathanDamage; local GUI counter, not shared target HP",
+				            GuideModule = "GuideModule", GuideRadius = 2600, GuideDistanceScale = 10,
+				            SearchReturnAt = 10000, SearchResumeAt = 4800,
+				            SearchReturn = Vector3.new(-32975.9921875, 0, 25963.7109375),
+				            SearchOutward = Vector3.new(-118834.515625, 0, 99999999 - 78.9505844116211),
+				            SearchSource = "banana_deobfuscated_v3.luau:AutoFindLeviathan; Y comes from the live seat",
+				        },
+				        Policy = { MaxChildren = 4096, SnapshotSeconds = 0.2, LowSpecSnapshotSeconds = 0.5 },
+				        BeastState = setmetatable({}, { __mode = "k" }),
+				        Damage = setmetatable({}, { __mode = "k" }),
+				    }
+				    function combat.Finite(n)
+				        return type(n) == "number" and n == n and math.abs(n) < math.huge
+				    end
+				    function combat.Position(p)
+				        return typeof(p) == "Vector3" and combat.Finite(p.X) and combat.Finite(p.Y) and combat.Finite(p.Z)
+				    end
+				    function combat.Path(node, names)
+				        for _, name in ipairs(names) do node = node and node:FindFirstChild(name) end
+				        return node
+				    end
+				    function combat.Part(part)
+				        return typeof(part) == "Instance" and part:IsA("BasePart") and part.Parent ~= nil
+				            and combat.Position(part.Position)
+				    end
+				    function combat.Root(model, ship)
+				        if typeof(model) ~= "Instance" or not model:IsA("Model") or not model.Parent then return nil end
+				        if ship then
+				            local engine = model:FindFirstChild(combat.Schema.EngineName)
+				            return combat.Part(engine) and engine or nil
+				        end
+				        for _, name in ipairs(combat.Schema.RootNames) do
+				            local part = model:FindFirstChild(name)
+				            if combat.Part(part) then return part end
+				        end
+				        return combat.Part(model.PrimaryPart) and model.PrimaryPart or nil
+				    end
+				    function combat.Number(text)
+				        if type(text) ~= "string" then return nil end
+				        local value = tonumber((text:gsub("[, %s]", "")))
+				        return combat.Finite(value) and value >= 0 and value or nil
+				    end
+				    function combat.Health(model)
+				        if typeof(model) ~= "Instance" then return nil, nil end
+				        local current, maximum
+				        local gui = model:FindFirstChild(combat.Schema.HealthGui)
+				        local label = gui and gui:FindFirstChildWhichIsA("TextLabel", true)
+				        if label then
+				            local left, right = label.Text:match("^%s*([%d,%s%.]+)%s*/%s*([%d,%s%.]+)%s*$")
+				            current, maximum = combat.Number(left), combat.Number(right)
+				            if maximum and maximum <= 0 then maximum = nil end
+				            if current and maximum and current > maximum then current, maximum = nil, nil end
+				        end
+				        local health = model:FindFirstChild(combat.Schema.HealthName)
+				        local humanoid = model:FindFirstChildOfClass("Humanoid")
+				        if health and health:IsA("ValueBase") then
+				            local raw = tonumber(health.Value)
+				            if combat.Finite(raw) and raw >= 0 then current = raw end
+				        elseif humanoid then
+				            if combat.Finite(humanoid.Health) and humanoid.Health >= 0 then current = humanoid.Health end
+				            if combat.Finite(humanoid.MaxHealth) and humanoid.MaxHealth > 0 then maximum = humanoid.MaxHealth end
+				        else
+				            local value = model:FindFirstChild("Humanoid")
+				            if value and value:IsA("ValueBase") then
+				                local raw = tonumber(value.Value)
+				                if combat.Finite(raw) and raw >= 0 then current = raw end
+				            end
+				        end
+				        if current and maximum and current > maximum then return nil, nil end
+				        return current, maximum
+				    end
+				    function combat.Normalize(selected)
+				        local result, seen = {}, {}
+				        local aliases = { SeaBeast = "Sea Beast", ["Terror Shark"] = "Terrorshark" }
+				        if type(selected) ~= "table" then return result end
+				        for key, value in pairs(selected) do
+				            local name = type(key) == "number" and value or value == true and key or nil
+				            if type(name) == "string" then
+				                name = aliases[name] or name
+				                if not seen[name] then seen[name] = true; result[#result + 1] = name end
+				            end
+				        end
+				        table.sort(result)
+				        return result
+				    end
+				    function combat.Selected(selected, model, kind, onlyBrigade)
+				        if kind == "Ship" and onlyBrigade then
+				            if not combat.Schema.Brigades[(model.Name:gsub("[%s_%-]", ""))] then return false end
+				        end
+				        local compact = model and model.Name:lower():gsub("[%s_%-]", "")
+				        for _, name in ipairs(combat.Normalize(selected)) do
+				            if name == kind or model and name == model.Name
+				                or kind == "Ship" and name:lower():gsub("[%s_%-]", "") == compact then return true end
+				        end
+				        return false
+				    end
+				    function combat.Kind(model)
+				        if typeof(model) ~= "Instance" or not model:IsA("Model") or not model.Parent then return nil end
+				        local schema = combat.Schema
+				        if model.Name == schema.BeastName then return "Sea Beast" end
+				        local mob = schema.MobKinds[model.Name]
+				        if mob then return mob end
+				        if model.Parent.Name == schema.BoatsFolder and not model:GetAttribute(schema.NpcShipAttribute) then return nil end
+				        if combat.Root(model, true) then return "Ship" end
+				        return nil
+				    end
+				    function combat.SeaState(model, playerPosition, dodging)
+				        local kind = combat.Kind(model)
+				        if not kind then return nil, "Not a sea target" end
+				        local root = combat.Root(model, kind == "Ship")
+				        local hp, maximum = combat.Health(model)
+				        if not root or hp == nil then return nil, "Target root/health unavailable" end
+				        local position = root.Position
+				        if kind == "Sea Beast" then
+				            if not maximum then return nil, "Sea Beast maximum health unavailable" end
+				            if maximum < combat.Schema.BeastMinMaxHealth then return nil, "Summoned Sea Beast" end
+				            local state = combat.BeastState[model]
+				            if not state then state = { At = os.clock(), Hp = hp }; combat.BeastState[model] = state end
+				            local thrown = position.Y < combat.Schema.ThrownY
+				            if not thrown then state.Position, state.Stuck = position, false end
+				            if model:GetAttribute("Act") == "Death" or hp <= 0 and thrown then return nil, "Sea Beast dead" end
+				            if thrown then
+				                if not state.Position then return nil, "Sea Beast thrown without a valid snapshot" end
+				                position = state.Position
+				            end
+				            if not thrown or hp < state.Hp or dodging or not combat.Position(playerPosition)
+				                or (position - playerPosition).Magnitude >= combat.Schema.AttackRange then state.At = os.clock() end
+				            state.Hp = hp
+				            if thrown and os.clock() - state.At >= combat.Schema.StuckSeconds then state.Stuck = true end
+				            if state.Stuck then return nil, "Sea Beast stuck" end
+				            return { Model = model, Kind = kind, Part = root, Position = position, Health = hp,
+				                CanAttack = hp > 0 and not thrown }
+				        end
+				        if hp <= 0 or position.Y < combat.Schema.ThrownY then return nil, "Sea target dead/thrown" end
+				        return { Model = model, Kind = kind, Part = root, Position = position, Health = hp, CanAttack = true }
+				    end
+				    function combat.Children(parent)
+				        return parent and parent:GetChildren() or {}
+				    end
+				    function combat.Candidates(world)
+				        local now, folders = os.clock(), {}
+				        for i, name in ipairs(combat.Schema.Folders) do folders[i] = world:FindFirstChild(name) end
+				        local cached = combat.Snapshot
+				        local delay = getgenv().__AZ_LowSpec and combat.Policy.LowSpecSnapshotSeconds or combat.Policy.SnapshotSeconds
+				        local unchanged = cached and cached.World == world and now - cached.At < delay
+				        if unchanged then
+				            for i = 1, #combat.Schema.Folders do if cached.Folders[i] ~= folders[i] then unchanged = false end end
+				        end
+				        if unchanged then return cached.Items end
+				        local items = {}
+				        for i = 1, #combat.Schema.Folders do
+				            for index, item in ipairs(combat.Children(folders[i])) do
+				                if index > combat.Policy.MaxChildren then break end
+				                items[#items + 1] = { Model = item, Parent = folders[i] }
+				            end
+				        end
+				        combat.Snapshot = { At = now, World = world, Folders = folders, Items = items }
+				        return items
+				    end
+				    function combat.Scan(world, position, selected, range, onlyBrigade, dodging)
+				        if not combat.Position(position) then return nil end
+				        local best, distances = {}, {}
+				        combat.ScanIssue = nil
+				        for _, candidate in ipairs(combat.Candidates(world)) do
+				            local model = candidate.Model
+				            if model.Parent ~= candidate.Parent or not model:IsDescendantOf(world) then continue end
+				            local kind = combat.Kind(model)
+				            if not kind or not combat.Selected(selected, model, kind, onlyBrigade) then continue end
+				            local state, reason = combat.SeaState(model, position, dodging)
+				            if state then
+				                local distance = (state.Position - position).Magnitude
+				                if distance < (distances[kind] or range) then best[kind], distances[kind] = state, distance end
+				            elseif reason == "Sea Beast maximum health unavailable" or reason == "Target root/health unavailable" then
+				                combat.ScanIssue = reason
+				            end
+				        end
+				        for _, kind in ipairs(combat.Schema.Priorities) do if best[kind] then return best[kind] end end
+				        return nil
+				    end
+				    function combat.Leviathan(model)
+				        if typeof(model) ~= "Instance" or not model:IsA("Model") or not model.Parent then return false end
+				        return model.Name == combat.Schema.HeadName or model.Name == combat.Schema.TailName
+				            or model.Name == combat.Schema.SegmentName
+				    end
+				    function combat.LeviathanPresent(model)
+				        if not combat.Leviathan(model) then return false end
+				        local hp = combat.Health(model)
+				        return hp == nil or hp > 0
+				    end
+				    function combat.Hittable(model)
+				        if not combat.Leviathan(model) then return false end
+				        local hp = combat.Health(model)
+				        if not hp or hp <= 0 or not combat.Root(model) then return false end
+				        if model.Name == combat.Schema.HeadName then return not model:GetAttribute(combat.Schema.ArmoredAttribute) end
+				        if model.Name == combat.Schema.TailName then return model:GetAttribute(combat.Schema.TailEnabledAttribute) == true end
+				        return true
+				    end
+				    function combat.LeviathanPart(model)
+				        local hitbox = model and model:FindFirstChild(combat.Schema.HitboxName)
+				        return combat.Part(hitbox) and hitbox or combat.Root(model)
+				    end
+				    function combat.Present(folder)
+				        for index, model in ipairs(combat.Children(folder)) do
+				            if index > combat.Policy.MaxChildren then break end
+				            if combat.LeviathanPresent(model) then return model end
+				        end
+				    end
+				    function combat.Target(folder, multi, limit, ids)
+				        local available, segments = {}, {}
+				        for index, model in ipairs(combat.Children(folder)) do
+				            if index > combat.Policy.MaxChildren then break end
+				            if combat.Hittable(model) then
+				                available[model.Name] = model
+				                if model.Name == combat.Schema.SegmentName then segments[tostring(model:GetAttribute(combat.Schema.SegmentAttribute))] = model end
+				            end
+				        end
+				        if multi then
+				            for _, id in ipairs(ids or combat.Schema.SegmentIds) do
+				                local model = segments[tostring(id)]
+				                if model and (not combat.Finite(limit) or limit <= 0 or (combat.Damage[model] or 0) < limit) then return model end
+				            end
+				        end
+				        local priority = available[combat.Schema.TailName] or available[combat.Schema.HeadName]
+				        if priority then return priority end
+				        if not multi then
+				            for _, id in ipairs(ids or combat.Schema.SegmentIds) do if segments[tostring(id)] then return segments[tostring(id)] end end
+				        end
+				    end
+				    function combat.DamageLabel(player)
+				        local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
+				        local label = combat.Path(playerGui, combat.Schema.DamagePath)
+				        if label and (label:IsA("TextLabel") or label:IsA("TextButton") or label:IsA("TextBox")) then return label end
+				    end
+				    function combat.TrackDamage(player, target)
+				        local label = combat.DamageLabel(player)
+				        if combat.CounterLabel ~= label then
+				            if combat.CounterConnection then combat.CounterConnection:Disconnect() end
+				            combat.CounterLabel, combat.CounterConnection, combat.CounterLast = label, nil, nil
+				            if label then
+				                combat.CounterLast = combat.Number(label.Text)
+				                combat.CounterConnection = label:GetPropertyChangedSignal("Text"):Connect(function()
+				                    if combat.CounterLabel ~= label then return end
+				                    local value, previous = combat.Number(label.Text), combat.CounterLast
+				                    combat.CounterLast = value
+				                    local active = combat.DamageTarget
+				                    if value and previous and value >= previous and active and combat.Hittable(active)
+				                        and label.Parent and label.Parent.Visible then
+				                        combat.Damage[active] = (combat.Damage[active] or 0) + value - previous
+				                    end
+				                end)
+				            end
+				        end
+				        if combat.DamageTarget ~= target then
+				            combat.CounterLast = label and combat.Number(label.Text) or nil
+				        end
+				        combat.DamageTarget = target
+				        return label ~= nil
+				    end
+				    function combat.Stop()
+				        if combat.CounterConnection then combat.CounterConnection:Disconnect() end
+				        combat.CounterConnection, combat.CounterLabel, combat.CounterLast, combat.DamageTarget = nil, nil, nil, nil
+				        combat.Snapshot = nil
+				    end
+				    return combat
+				end)()
+				-- AZ_SEA_COMBAT_END
+				genv.__AZ_SeaCombatStop = SeaCombat.Stop
 
 				isServerSeated = function(character)
 				    return BoatTravel.Tagged(character, BoatTravel.Schema.SeatedTag)
@@ -28511,65 +28720,24 @@ then
 					end
 
 					local function fn67(arg)
-						local selected = SeaDodge.seaEventKinds
-						if type(selected) ~= "table" then
-							return false
-						end
-						for _, picked in selected do
-							if picked == arg or WorldData.seaEventKindAliases[picked] == arg then
-								return true
-							end
-						end
-						return false
+						return SeaCombat.Selected(SeaDodge.seaEventKinds, { Name = arg }, arg, false)
 					end
 
 					local function fn70(target, kind)
-						if not target then
-							return false
-						end
-						local selected = SeaDodge.seaEventKinds
-						if type(selected) ~= "table" then
-							return false
-						end
-						local targetName = tostring(target.Name or "")
-						local compactTarget = string.lower(targetName):gsub("[%s_%-]", "")
-						for _, picked in selected do
-							local pickedName = tostring(picked or "")
-							if kind == "Sea Beast" then
-								if pickedName == "Sea Beast" then
-									return true
-								end
-							elseif kind == "Ship" then
-								if pickedName == "Ship" then
-									return true
-								end
-								local compactPicked = string.lower(pickedName):gsub("[%s_%-]", "")
-								if compactPicked == compactTarget then
-									return true
-								end
-							else
-								if pickedName == kind and targetName == kind then
-									return true
-								end
-								if pickedName == targetName then
-									return true
-								end
-							end
-						end
-						return false
+						if not target or not kind then return false end
+						local onlyBrigade = type(Settings) == "table" and Settings["Only Farm Ship Brigade"] == true
+						return SeaCombat.Selected(SeaDodge.seaEventKinds, target, kind, onlyBrigade)
 					end
 
 					fn37 = function(arg)
+						local current = SeaCombat.Health(arg)
+						if current ~= nil then return current end
 						local healthBBG = arg:FindFirstChild("HealthBBG")
 						healthBBG = healthBBG and healthBBG:FindFirstChildWhichIsA("TextLabel", true)
-						healthBBG = healthBBG and string.match(tostring(healthBBG.Text or ""), "([%d,]+)%s*/")
+						healthBBG = healthBBG and string.match(healthBBG.Text, "^([%d,]+)/")
 
 						if healthBBG then
-							-- string.gsub returns (text, replacementCount).  Passing
-							-- both results to tonumber makes the replacement count become
-							-- the numeric base and crashes every ship scan on mobile.
-							local cleanHealth = string.gsub(healthBBG, ",", "")
-							local value = tonumber(cleanHealth)
+							local value = tonumber(string.gsub(healthBBG, ",", ""))
 							if value ~= nil then
 								return value
 							end
@@ -28593,6 +28761,18 @@ then
 					end
 
 					local function fn68(arg)
+						if SeaCombat and SeaCombat.Scan then
+							local onlyBrigade = type(Settings) == "table" and Settings["Only Farm Ship Brigade"] == true
+							local state = SeaCombat.Scan(v4, arg, SeaDodge.seaEventKinds, SeaCombat.Schema.DetectRange, onlyBrigade, SeaDodge.Doding == true)
+							if not state then return nil, nil end
+							SeaDodge.lastTarget = state.Model
+							if state.Kind ~= "Ship" and state.Kind ~= "Sea Beast"
+								and (state.Position - arg).Magnitude < 300 then
+								SeaDodge.mobTarget = state.Model
+								return state.Model, "Mob"
+							end
+							return state.Model, state.Kind
+						end
 						local tbl25 = {}
 						local tbl26 = {}
 
@@ -28667,7 +28847,7 @@ then
 										return owner.Value
 									end)
 									if ok and value ~= nil then
-										if typeof(value) == "Instance" and value:IsA("Player") then ownerName = value.Name else ownerName = tostring(value) end
+										ownerName = tostring(value)
 									end
 								end
 								local isOwnBoat = ownerName
@@ -29263,7 +29443,9 @@ then
 
 					fn19 = function(arg, arg2)
 						local localPlayer = game:GetService("Players").LocalPlayer
-						local skills = localPlayer.PlayerGui.Main:FindFirstChild("Skills")
+						local playerGui = localPlayer and localPlayer:FindFirstChildOfClass("PlayerGui")
+						local main = playerGui and playerGui:FindFirstChild("Main")
+						local skills = main and main:FindFirstChild("Skills")
 						local seaEventWeapons = arg
 
 						if not seaEventWeapons then
@@ -29387,9 +29569,14 @@ then
 						local ReplicatedStorage = game:GetService("ReplicatedStorage")
 						local RunService = game:GetService("RunService")
 						local v = HubCore.Need(ReplicatedStorage.Global)
-						local v23 = fn3(ReplicatedStorage.Mouse)
+						local mouseModule = ReplicatedStorage:FindFirstChild("Mouse")
+						local mouseOk, v23 = mouseModule and pcall(fn3, mouseModule)
 
-						if not (v and type(v.casFunc) == "function") then
+						if not (v and type(v.casFunc) == "function") or not mouseOk or not v23 then
+							return HubCore.Pause(0.2)
+						end
+						if not SeaCombat.Position(arg4) or not arg5 or not arg5:IsA("BasePart")
+							or not arg5.Parent then
 							return HubCore.Pause(0.2)
 						end
 
@@ -29404,6 +29591,9 @@ then
 
 						local v24 = cframe
 						local v25 = Enum.KeyCode[arg2]
+						if not v25 then
+							return HubCore.Pause(0.2)
+						end
 						local bindableEvent = Instance.new("BindableEvent")
 						local tbl25 = {
 							KeyCode = v25,
@@ -29414,25 +29604,26 @@ then
 							- game:GetService("GuiService"):GetGuiInset()
 						local v26
 
-						if arg6 then
-							local v27
-							v26, v27 = fn76(v23, v24)
+						local v27
+						v26, v27 = fn76(v23, v24)
+						if v27 and not CombatState.aimPinRefusals[v27] then
+							CombatState.aimPinRefusals[v27] = true
+							local v28 = log
+							local str4 = ("[Skill] Aim Pin Refused: %*"):format(v27)
+							v28(str4)
+						end
 
-							if v27 and not CombatState.aimPinRefusals[v27] then
-								CombatState.aimPinRefusals[v27] = true
-								local v28 = log
-								local str4 = ("[Skill] Aim Pin Refused: %*"):format(v27)
-								v28(str4)
-							end
-						else
-							v26 = nil
+						local aimOk = pcall(function() v23.Hit = v24 end)
+						if not aimOk then
+							if v26 then pcall(v26) end
+							return HubCore.Pause(0.2)
 						end
 
 						RunService:BindToRenderStep(
 							WorldData.skillAimRenderName,
 							Enum.RenderPriority.First.Value,
 							function()
-								v23.Hit = v24
+								pcall(function() v23.Hit = v24 end)
 							end
 						)
 
@@ -29454,7 +29645,7 @@ then
 						end
 
 						v28[str4] = v29 + n4
-						v23.Hit = v24
+						pcall(function() v23.Hit = v24 end)
 
 						task.spawn(function()
 							local ok, result = pcall(v.casFunc, "DevilFruit", Enum.UserInputState.Begin, tbl25, v25)
@@ -29468,7 +29659,7 @@ then
 						end)
 
 						task.wait(arg3)
-						v23.Hit = v24
+						pcall(function() v23.Hit = v24 end)
 						tbl25.UserInputState = Enum.UserInputState.End
 						bindableEvent:Fire("UserInputState")
 						task.wait(0.1)
@@ -29496,7 +29687,7 @@ then
 						RunService:UnbindFromRenderStep(WorldData.skillAimRenderName)
 						bindableEvent:Destroy()
 						local holding = arg:FindFirstChild("Holding")
-						local humanoid = arg5.Parent:FindFirstChildOfClass("Humanoid")
+						local humanoid = arg5.Parent and arg5.Parent:FindFirstChildOfClass("Humanoid")
 
 						if holding then
 							local v30 = holding
@@ -30419,7 +30610,7 @@ then
 
 						local pause = HubCore.Pause
 						local str4 = ("Equip %*"):format(arg2)
-						return pause(0.2, nil, arg7, str4)
+						return HubCore.Pause(0.2)
 					end
 
 					HubCore.GhostShip = function(arg)
@@ -30432,10 +30623,12 @@ then
 						-- Sea Beast models can stream without HumanoidRootPart.
 						-- Keep the target part available to the hit/skill path instead
 						-- of letting a nil part abort the whole Sea Event worker.
-						local seaTargetPart = arg:FindFirstChild("HumanoidRootPart")
-							or arg:FindFirstChild("RootPart")
-							or arg.PrimaryPart
-							or arg:FindFirstChildWhichIsA("BasePart")
+							local seaTargetPart
+							if arg2 == "Ship" then
+								seaTargetPart = SeaCombat.Root(arg, true)
+							else
+								seaTargetPart = SeaCombat.Root(arg)
+							end
 						if not seaTargetPart then
 							return HubCore.Pause(0.2, nil, arg6, "Sea Event Target Missing")
 						end
@@ -30730,6 +30923,15 @@ then
 					-- ships in workspace.Boats and RootPart-only targets use the same
 					-- rules as the RealKid scanner.
 					HubCore.SeaEventSpot = function(arg)
+						if SeaCombat and SeaCombat.Kind then
+							local kind = SeaCombat.Kind(arg)
+							local onlyBrigade = type(Settings) == "table" and Settings["Only Farm Ship Brigade"] == true
+							if not kind or not SeaCombat.Selected(SeaDodge.seaEventKinds, arg, kind, onlyBrigade) then return nil end
+							local part = SeaCombat.Root(arg, kind == "Ship")
+							if not part then return nil end
+							local state = SeaCombat.SeaState(arg, part.Position, false)
+							return state and state.Position or nil
+						end
 						if not arg or not arg.Parent then
 							return nil
 						end
@@ -30763,6 +30965,19 @@ then
 					end
 
 					HubCore.FarSeaEvent = function(arg)
+						if SeaCombat and SeaCombat.Schema then
+							local candidates = {}
+							for _, folderName in ipairs(SeaCombat.Schema.Folders) do
+								local folder = v4:FindFirstChild(folderName)
+								if folder then
+									for index, model in ipairs(folder:GetChildren()) do
+										if index > SeaCombat.Policy.MaxChildren then break end
+										candidates[#candidates + 1] = model
+									end
+								end
+							end
+							return HubCore.Nearest(candidates, arg, SeaCombat.Schema.FarRange, HubCore.SeaEventSpot)
+						end
 						local seaBeasts = v4:FindFirstChild("SeaBeasts")
 						local enemies = v4:FindFirstChild("Enemies")
 						local children = enemies and enemies:GetChildren() or {}
@@ -46560,9 +46775,6 @@ then
 
 				andepzaiHub.MoveTo = function(arg, arg2, arg3, arg4)
 					local now = os.clock()
-					local lastPosition
-					local lastProgressAt = now
-					local stalledRestarts = 0
 
 					while true do
 						if not andepzaiHub.IsActive(arg) then
@@ -46593,36 +46805,6 @@ then
 
 								if magnitude <= n3 then
 									break
-								end
-
-								local currentPosition = v27.Position
-								local progressNow = os.clock()
-								if not lastPosition or (currentPosition - lastPosition).Magnitude >= 3 then
-									lastPosition = currentPosition
-									lastProgressAt = progressNow
-									stalledRestarts = 0
-								elseif progressNow - lastProgressAt >= 1.5 then
-									stalledRestarts += 1
-									lastProgressAt = progressNow
-									lastPosition = currentPosition
-									v3(nil)
-									if stalledRestarts >= 3 then
-										local character = game:GetService("Players").LocalPlayer.Character
-										local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-										local root = character and character:FindFirstChild("HumanoidRootPart")
-										if humanoid and humanoid.SeatPart then
-											humanoid.Sit = false
-											pcall(humanoid.ChangeState, humanoid, Enum.HumanoidStateType.Jumping)
-										end
-										if root then
-											pcall(function()
-												root.CFrame = root.CFrame + Vector3.new(0, 6, 0)
-												root.AssemblyLinearVelocity = Vector3.zero
-												root.AssemblyAngularVelocity = Vector3.zero
-											end)
-										end
-										stalledRestarts = 0
-									end
 								end
 
 								if not fn34(arg2, v27, arg.Token, arg.Log, arg3 or "Target") then
@@ -50753,29 +50935,7 @@ then
 							if type(kinds) ~= "table" then
 								return false
 							end
-							local mapped = {}
-							local aliases = {
-								SeaBeast = "Sea Beast",
-								["Sea Beast"] = "Sea Beast",
-								Ship = "Ship",
-								Shark = "Shark",
-								["Fish Crew Member"] = "Fish Crew Member",
-								["Haunted Crew Member"] = "Haunted Crew Member",
-								Terrorshark = "Terrorshark",
-								["Terror Shark"] = "Terrorshark",
-								Piranha = "Piranha",
-								["Fish Boat"] = "Fish Boat",
-								["Pirate Grand Brigade"] = "Pirate Grand Brigade",
-								["Marine Grand Brigade"] = "Marine Grand Brigade",
-								["Pirate Brigade"] = "Pirate Brigade",
-								["Marine Brigade"] = "Marine Brigade",
-							}
-							for _, name in ipairs(kinds) do
-								local value = aliases[name] or name
-								if not table.find(mapped, value) then
-									table.insert(mapped, value)
-								end
-							end
+							local mapped = SeaCombat.Normalize(kinds)
 							SeaDodge.seaEventKinds = mapped
 							return true
 						end
@@ -50822,6 +50982,9 @@ then
 
 						getgenv().__AZ_SetSeaEventEnabled = function(enabled)
 							local on = enabled == true
+							if not on and type(getgenv().__AZ_SeaCombatStop) == "function" then
+								pcall(getgenv().__AZ_SeaCombatStop)
+							end
 							if type(Settings) == "table" then
 								Settings["Auto Sea Event"] = on
 								Settings.AutoSeaEvent = on
@@ -50836,89 +50999,6 @@ then
 							fn23()
 							fn59()
 							return on
-						end
-
-						local function repairCurrentBoat()
-							local players = game:GetService("Players")
-							local player = players.LocalPlayer
-							local character = player and player.Character
-							local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-							local boat
-							local seat = humanoid and humanoid.SeatPart
-							if seat then
-								boat = seat:FindFirstAncestorOfClass("Model")
-							end
-							local boats = game:GetService("Workspace"):FindFirstChild("Boats")
-							if not boat and boats then
-								for _, candidate in ipairs(boats:GetChildren()) do
-									if candidate:IsA("Model") then
-										local owner = candidate:FindFirstChild("Owner", true)
-										local value = owner and owner.Value
-										local ownerName = typeof(value) == "Instance" and value:IsA("Player")
-											and value.Name or (value ~= nil and tostring(value) or nil)
-										if ownerName == player.Name or ownerName == tostring(player.UserId) then
-											boat = candidate
-											break
-										end
-									end
-								end
-							end
-							if not boat or not character or not humanoid then return false end
-							local current, maximum
-							local gui = player:FindFirstChildOfClass("PlayerGui")
-							local bar = gui and gui:FindFirstChild("Main")
-							bar = bar and bar:FindFirstChild("BottomHUDList")
-							bar = bar and bar:FindFirstChild("ShipHealthBar")
-							local label = bar and bar:FindFirstChild("TextLabel", true)
-							if label then
-								local a, b = string.match(tostring(label.Text or ""), "([%d,]+)%s*/%s*([%d,]+)")
-								current = a and tonumber((a:gsub(",", "")))
-								maximum = b and tonumber((b:gsub(",", "")))
-							end
-							local health = boat:FindFirstChild("Health", true)
-							local maxHealth = boat:FindFirstChild("MaxHealth", true)
-							if not current and health then pcall(function() current = tonumber(health.Value) end) end
-							if not maximum and maxHealth then pcall(function() maximum = tonumber(maxHealth.Value) end) end
-							if not current or not maximum or current >= maximum then return false end
-							if humanoid.SeatPart then humanoid.Sit = false end
-							local hammer = character:FindFirstChild("_RepairHammer")
-							if not hammer then
-								local rs = game:GetService("ReplicatedStorage")
-								local remotes = rs:FindFirstChild("Remotes")
-								local subclass = remotes and remotes:FindFirstChild("SubclassNetwork")
-								local use = subclass and subclass:FindFirstChild("UseSubclass")
-								if use and type(use.InvokeServer) == "function" then
-									pcall(function() use:InvokeServer({ Action = "RequestHammer" }) end)
-								end
-								return true
-							end
-							local down = hammer:FindFirstChild("M1Down")
-							if down and type(down.FireServer) == "function" and not hammer:GetAttribute("Repairing") then
-								if hammer.Parent ~= character then pcall(function() humanoid:EquipTool(hammer) end) end
-								pcall(function() down:FireServer("Default") end)
-								return true
-							end
-						return false
-					end
-						getgenv().__AZ_SetSeaRepair = function(enabled)
-							local on = enabled == true
-							SeaDodge.autoRepair = on
-							local env = getgenv()
-							if not on then
-								env.__AZ_SeaRepairToken = nil
-								return false
-							end
-							if env.__AZ_SeaRepairToken then return true end
-							local token = {}
-							env.__AZ_SeaRepairToken = token
-							task.spawn(function()
-								while env.__AZ_SeaRepairToken == token and env.__AZ_ZAlive ~= false and SeaDodge.autoRepair do
-									pcall(repairCurrentBoat)
-									task.wait(1.25)
-								end
-								if env.__AZ_SeaRepairToken == token then env.__AZ_SeaRepairToken = nil end
-							end)
-							return true
 						end
 
 						-- Apply an existing legacy config once, after all bridge
@@ -50967,11 +51047,6 @@ then
 								end
 								getgenv().__AZ_SetSeaEventWeapons(pickedWeapons)
 							end
-							local oldRepair = type(Settings) == "table" and Settings["Auto Repair Ur Ship"]
-							if oldRepair == true then
-								SeaDodge.autoRepair = true
-								getgenv().__AZ_SetSeaRepair(true)
-							end
 						end
 
 					ui.Section = ui.SeaHunt:AddSection({
@@ -51004,19 +51079,6 @@ then
 						end
 					)
 				end
-
-				UiHelpers.Add(ui.Section, "Toggle", {
-					Name = "Auto Shipwright",
-					Vietnamese = "Tự Sửa Thuyền",
-					Desc = "Request the repair hammer and repair only when the loaded boat health is below maximum",
-					Flag = "AutoSeaRepair",
-					Default = false,
-					Callback = function(arg)
-						SeaDodge.autoRepair = arg == true
-						local setRepair = getgenv().__AZ_SetSeaRepair
-						if type(setRepair) == "function" then pcall(setRepair, arg == true) end
-					end,
-				})
 
 				UiHelpers.SkillRows(
 					ui.SeaSkill,
@@ -63698,11 +63760,7 @@ then
 				BossSummon = {}
 					Leviathan = {
 						LeviSettings = {
-							Weapon = (type(Settings) == "table"
-								and (Settings["ZLeviWeapon"] == "Dragonstorm"
-									or Settings["Use Dragonstorm For Sea Event"] == true))
-								and "Dragonstorm"
-								or "M1",
+							Weapon = "M1",
 							Speed = 400,
 							SeaY = 150,
 							MaxY = 600,
@@ -63710,9 +63768,6 @@ then
 							AutoHarpoon = false,
 							AutoFireHeart = false,
 							HeartOwner = nil,
-							Host = type(Settings) == "table"
-								and (Settings["ZLeviHost"] or Settings["Select Multi Target"])
-								or nil,
 							-- The reference source attacks segments in a fixed order. Keep the
 							-- switch in the live Leviathan job so it cannot create a second loop.
 							MultiSegments = false,
@@ -63739,17 +63794,6 @@ then
 						Leviathan.LeviSettings.HeartOwner = tostring(Settings["Select Owner Boat Beast Hunter"])
 					end
 					end
-				getgenv().__AZ_SetLeviathanWeapon = function(value)
-					local textValue = string.lower(tostring(value or ""))
-					local weapon = string.find(textValue, "dragon", 1, true) and "Dragonstorm" or "M1"
-					Leviathan.LeviSettings.Weapon = weapon
-					getgenv().__AZ_LeviathanWeaponWanted = weapon
-					return weapon
-				end
-				local pendingWeapon = getgenv().__AZ_LeviathanWeaponWanted
-				if pendingWeapon ~= nil then
-					Leviathan.LeviSettings.Weapon = pendingWeapon == "Dragonstorm" and "Dragonstorm" or "M1"
-				end
 				if getgenv().__AZ_LeviathanMultiWanted ~= nil then
 					Leviathan.LeviSettings.MultiSegments = getgenv().__AZ_LeviathanMultiWanted == true
 				end
@@ -64431,37 +64475,48 @@ then
 				end
 
 				Leviathan.LeviathanRank = function(arg)
-					if not arg or not arg.Parent then
-						return
+					if SeaCombat and SeaCombat.Hittable then
+						if not SeaCombat.Hittable(arg) then return nil end
+						if arg.Name == SeaCombat.Schema.TailName then return 1 end
+						if arg.Name == SeaCombat.Schema.HeadName then return 2 end
+						if arg.Name == SeaCombat.Schema.SegmentName and not Leviathan.LeviSettings.MultiSegments then return 3 end
+						return nil
 					end
-					local health = arg:FindFirstChild("Health") or arg:FindFirstChild("Health", true)
-					local value = health and tonumber(health.Value)
-					if not value or value <= 0 then
-						return
-					end
+					local health = arg:FindFirstChild("Health")
 
-					if arg.Name == "Leviathan Tail" and arg:GetAttribute("HealthEnabled") then
-						return 1
-					end
-
-					if arg.Name == "Leviathan Segment" then
-						-- Multi mode owns segment selection and damage limits. The normal
-						-- scan must not select the same segment a second time.
-						if Leviathan.LeviSettings.MultiSegments then
+					if health then
+						if health.Value <= 0 then
 							return
 						end
-						return 2
-					end
 
-					if arg.Name == "Leviathan" and not arg:GetAttribute("Armored") then
-						return 3
+						if arg.Name == "Leviathan Tail" and arg:GetAttribute("HealthEnabled") then
+							return 1
+						end
+
+							if arg.Name == "Leviathan Segment" then
+								-- When Multi Attack is enabled, segments are selected by the
+								-- dedicated ordered selector below. Do not let the normal
+								-- target scan pick the same segment a second time.
+								if Leviathan.LeviSettings.MultiSegments then
+									return
+								end
+								return 2
+						end
+
+						if arg.Name == "Leviathan" and not arg:GetAttribute("Armored") then
+							return 3
+						end
+
+						return
 					end
 				end
-
 
 					Leviathan.MultiSegmentDamageState = setmetatable({}, { __mode = "k" })
 
 					Leviathan.MultiSegmentDamageOf = function(segment)
+						if SeaCombat and SeaCombat.Damage then
+							return SeaCombat.Damage[segment] or 0
+						end
 						local health = segment and segment:FindFirstChild("Health")
 						local current = health and tonumber(health.Value)
 
@@ -64497,58 +64552,62 @@ then
 					end
 
 					Leviathan.MultiSegmentTarget = function()
-					if not Leviathan.LeviSettings.MultiSegments then
-						return
-					end
+						if not Leviathan.LeviSettings.MultiSegments then
+							return
+						end
+						if SeaCombat and SeaCombat.Target then
+							local seaBeasts = v4:FindFirstChild("SeaBeasts")
+							local limit = tonumber(Leviathan.LeviSettings.MultiSegmentDamage) or 30000
+							local target = seaBeasts and SeaCombat.Target(
+								seaBeasts,
+								true,
+								limit,
+								Leviathan.LeviSettings.MultiSegmentIds
+							)
+							if not target then return end
+							if not SeaCombat.TrackDamage(Players2.LocalPlayer, target) then
+								if not Leviathan.DamageWarningAt or os.clock() - Leviathan.DamageWarningAt > 10 then
+									Leviathan.DamageWarningAt = os.clock()
+									warn("[Leviathan] Multi segment quota unavailable: PlayerGui.Main.DmgCounter.Text missing")
+								end
+								return
+							end
+							return target
+						end
 
-					local seaBeasts = v4:FindFirstChild("SeaBeasts")
-					if not seaBeasts then
-						return
-					end
+						local seaBeasts = v4:FindFirstChild("SeaBeasts")
+						if not seaBeasts then
+							return
+						end
 
-					local segments = {}
-					local fallback = {}
-					for _, child in ipairs(seaBeasts:GetChildren()) do
-						if child.Name == "Leviathan Segment" then
-							local health = child:FindFirstChild("Health") or child:FindFirstChild("Health", true)
-							local value = health and tonumber(health.Value)
-							if value and value > 0 then
-								local id = tonumber(child:GetAttribute("SegmentId"))
-								if id then
-									segments[tostring(id)] = child
-								else
-									table.insert(fallback, child)
+						local segments = {}
+						for _, child in ipairs(seaBeasts:GetChildren()) do
+							if child.Name == "Leviathan Segment" then
+								local health = child:FindFirstChild("Health")
+								if health and tonumber(health.Value) and tonumber(health.Value) > 0 then
+									segments[tostring(child:GetAttribute("SegmentId"))] = child
 								end
 							end
 						end
-					end
 
-					local limit = tonumber(Leviathan.LeviSettings.MultiSegmentDamage) or 30000
-					if limit <= 0 then
-						limit = math.huge
-					end
+						local limit = tonumber(Leviathan.LeviSettings.MultiSegmentDamage) or 30000
+						if limit <= 0 then
+							limit = math.huge
+						end
 
-					for _, id in ipairs(Leviathan.LeviSettings.MultiSegmentIds or { 2, 3, 4 }) do
-						local segment = segments[tostring(id)]
-						if segment and Leviathan.MultiSegmentDamageOf(segment) < limit then
-							return segment
+						for _, id in ipairs(Leviathan.LeviSettings.MultiSegmentIds or { 2, 3, 4 }) do
+							local segment = segments[tostring(id)]
+							if segment and Leviathan.MultiSegmentDamageOf(segment) < limit then
+								return segment
+							end
 						end
 					end
-
-					-- A few live layouts omit SegmentId while the segment is streaming.
-					-- Use the remaining live segment instead of stopping the entire hunt.
-					for _, segment in ipairs(fallback) do
-						if Leviathan.MultiSegmentDamageOf(segment) < limit then
-							return segment
-						end
-					end
-				end
-
 
 					getgenv().__AZ_SetLeviathanMultiSegments = function(value)
 						getgenv().__AZ_LeviathanMultiWanted = value == true
 						Leviathan.LeviSettings.MultiSegments = value == true
 						Leviathan.MultiSegmentDamageState = setmetatable({}, { __mode = "k" })
+						if SeaCombat and type(SeaCombat.Stop) == "function" then SeaCombat.Stop() end
 					end
 
 					getgenv().__AZ_SetLeviathanSegmentDamage = function(value)
@@ -64556,6 +64615,7 @@ then
 						if limit then
 							getgenv().__AZ_LeviathanDamageWanted = math.max(0, limit)
 							Leviathan.LeviSettings.MultiSegmentDamage = math.max(0, limit)
+							if SeaCombat and type(SeaCombat.Stop) == "function" then SeaCombat.Stop() end
 						end
 					end
 
@@ -64586,27 +64646,96 @@ then
 					end
 
 				Leviathan.LeviathanTarget = function()
-					local multiSegment = Leviathan.MultiSegmentTarget()
-					if multiSegment then
-						return multiSegment
+					if SeaCombat and SeaCombat.Target then
+						local seaBeasts = v4:FindFirstChild("SeaBeasts")
+						local multiSegment = Leviathan.MultiSegmentTarget()
+						if multiSegment then return multiSegment end
+						return seaBeasts and SeaCombat.Target(
+							seaBeasts,
+							false,
+							0,
+							Leviathan.LeviSettings.MultiSegmentIds
+						)
 					end
+						local multiSegment = Leviathan.MultiSegmentTarget()
+						if multiSegment then
+							return multiSegment
+						end
 
 					local seaBeasts = v4:FindFirstChild("SeaBeasts")
-					if not seaBeasts then
-						return nil
-					end
 
-					local best, bestRank
-					for _, target in ipairs(seaBeasts:GetChildren()) do
-						local rank = Leviathan.LeviathanRank(target)
-						if rank and (not bestRank or rank < bestRank) then
-							best = target
-							bestRank = rank
+					if seaBeasts then
+						local children, v16, v17 = seaBeasts:GetChildren()
+						local huge = math.huge
+						local v18 = nil
+
+						for _, v21 in children, v16, v17 do
+							local v22 = Leviathan.LeviathanRank(v21)
+
+							if v22 then
+								local v23 = huge
+
+								local v27 = v18
+								local v28 = v22
+								local v29 = v23
+
+								if v28 < v29 then
+									huge = v28
+									v18 = v21
+								else
+									local v34 = v27
+									huge = v29
+									v18 = v34
+								end
+							end
 						end
+
+						return v18
 					end
-					return best
 				end
 
+				Leviathan.FrozenUp = function()
+					local origin = v4:FindFirstChild("_WorldOrigin")
+					local locations = origin and origin:FindFirstChild("Locations")
+					local map = v4:FindFirstChild("Map")
+					return locations and locations:FindFirstChild("Frozen Dimension") ~= nil
+						or map and map:FindFirstChild("LeviathanGate") ~= nil
+				end
+
+				Leviathan.Watcher = function()
+					local tbl39 = {}
+					local npCs = v4:FindFirstChild("NPCs")
+					local npCs2 = game:GetService("ReplicatedStorage"):FindFirstChild("NPCs")
+					if npCs then table.insert(tbl39, npCs) end
+					if npCs2 then table.insert(tbl39, npCs2) end
+
+					for _, v18 in tbl39 do
+						local frozenWatcher = v18:FindFirstChild("Frozen Watcher")
+
+						if frozenWatcher then
+							local v22 = frozenWatcher
+
+							if v22:GetPivot().Position.Y > -5000 then
+								return v22
+							end
+						end
+					end
+				end
+
+				Leviathan.HeartBoat = function()
+					local ownerName = Leviathan.LeviSettings.HeartOwner
+					if not ownerName or ownerName == "" or ownerName == "Your Boat" or ownerName == Players2.LocalPlayer.Name then
+						return fn9()
+					end
+
+					for _, boat in ipairs(v4.Boats:GetChildren()) do
+						local owner = boat:FindFirstChild("Owner")
+						local seat = boat:FindFirstChildWhichIsA("VehicleSeat", true)
+						if owner and tostring(owner.Value) == ownerName and seat and seat.Position.Y >= 2 then
+							return boat
+						end
+					end
+				end
 
 				Leviathan.Harpoon = function(arg, arg2)
 					local inside = arg2:FindFirstChild("Inside")
@@ -64697,8 +64826,9 @@ then
 				end
 
 				Leviathan.LeviathanFight = function(arg, arg2)
-					local humanoidRootPart = arg2:FindFirstChild("HumanoidRootPart")
+					local humanoidRootPart = SeaCombat and SeaCombat.Root(arg2) or arg2:FindFirstChild("HumanoidRootPart")
 						or arg2:FindFirstChildWhichIsA("BasePart")
+					local attackPart = SeaCombat and SeaCombat.LeviathanPart(arg2) or humanoidRootPart
 					local v16, v17, v18 = andepzaiHub.GetBody()
 
 					if humanoidRootPart then
@@ -64738,36 +64868,10 @@ then
 						end
 
 						local position = humanoidRootPart.Position
-						local vector = Vector3.new
-						local v21, v22, n2
-
-						if Leviathan.LeviSettings.Weapon == "M1" then
-							local v23 = v19
-							v21 = v20
-							v22 = v23
-							n2 = 25
-						else
-							local v23 = v19
-							v21 = v20
-							v22 = v23
-							n2 = 70
-						end
-
-						local v23, v24, n3
-
-						if arg2.Name == "Leviathan Tail" then
-							local v25 = v21
-							v23 = v22
-							v24 = v25
-							n3 = 30
-						else
-							local v25 = v21
-							v23 = v22
-							v24 = v25
-							n3 = 0
-						end
-
-						local n4 = position + vector(0, n2 + n3, 0)
+						local v21, v22 = v20, v19
+						local v23, v24 = v22, v21
+						local standY = arg2.Name == "Leviathan" and 140 or 142
+						local n4 = Vector3.new(position.X, standY, position.Z)
 						local surfaceTop = Leviathan.KeepAfloat()
 						if surfaceTop then
 							n4 = Vector3.new(n4.X, math.max(n4.Y, surfaceTop + 6), n4.Z)
@@ -64777,19 +64881,10 @@ then
 						if (v24.Position - n4).Magnitude > 30 then
 							return task.wait(0.1)
 						end
-						arg.Log("Fight " .. arg2.Name)
-						local useDragonstorm = Leviathan.LeviSettings.Weapon == "Dragonstorm"
-						if useDragonstorm then
-							local dragonstorm = fn39(v17, v18, arg.Log)
-							if dragonstorm then
-								local ok, delay = pcall(fireGun, dragonstorm, humanoidRootPart)
-								if ok and type(delay) == "number" then
-									return task.wait(math.clamp(delay, 0.05, 0.25))
-								end
-								return task.wait(0.1)
-							end
+						if SeaCombat and not SeaCombat.Hittable(arg2) then
+							return task.wait(0.1)
 						end
-
+						arg.Log("Fight " .. arg2.Name)
 						local v25, v26, v27 = fn19()
 
 						if v25 then
@@ -64817,7 +64912,7 @@ then
 										n5 = 0.1
 									end
 
-									return v38(v32, v37, n5, humanoidRootPart.Position, v31)
+									return v38(v32, v37, n5, attackPart.Position, v31)
 								end
 
 								if v25 and os.clock() - (arg.SkillAt or 0) > 1.5 then
@@ -64828,9 +64923,16 @@ then
 							end
 						end
 
-						if useDragonstorm then
-							arg.Log("Dragonstorm unavailable; use skills/M1")
+						if Leviathan.LeviSettings.Weapon == "Dragonstorm" then
+							local v28 = fn39(v23, v24, arg.Log)
+
+							if v28 then
+								pcall(fireGun, v28, attackPart)
+							end
+
+							return task.wait(0.1)
 						end
+
 						local weaponKind = HubCore.StatKind()
 						if fn7(weaponKind) ~= true then
 							arg.Log("Equip " .. weaponKind)
@@ -64883,36 +64985,28 @@ then
 				end
 
 				Leviathan.KeepAfloat = function()
-					if not Leviathan.LeviSettings.Surface then
-						return nil
-					end
-
-					local map = v4:FindFirstChild("Map")
-					local plane = (map and map:FindFirstChild("WaterBase-Plane"))
-						or v4:FindFirstChild("WaterBase-Plane", true)
-					if not plane or not plane:IsA("BasePart") then
-						return nil
-					end
-
-					pcall(function()
+						if not Leviathan.LeviSettings.Surface then
+							return nil
+						end
+						local map = v4:FindFirstChild("Map")
+						local plane = map and map:FindFirstChild("WaterBase-Plane")
+						if not plane then
+							return nil
+						end
 						if plane.Size.Y < 113 then
 							plane.Size = Vector3.new(1000, 113, 1000)
 						end
 						plane.CanCollide = true
-					end)
-
-					local top = plane.Position.Y + plane.Size.Y / 2
-					local _, humanoid, rootPart = andepzaiHub.GetBody()
-					if rootPart and humanoid and humanoid.Health > 0
-						and not BoatTravel.CurrentSeat(humanoid.Parent, humanoid)
-						and not BoatTravel.Tagged(humanoid.Parent, BoatTravel.Schema.SeatedTag)
-						and rootPart.Position.Y < top - 2 then
-						rootPart.CFrame = CFrame.new(rootPart.Position.X, top + 5, rootPart.Position.Z)
-						rootPart.AssemblyLinearVelocity = Vector3.zero
+						local top = plane.Position.Y + plane.Size.Y / 2
+						local _, humanoid, rootPart = andepzaiHub.GetBody()
+						if rootPart and humanoid and not BoatTravel.CurrentSeat(humanoid.Parent, humanoid)
+						    and not BoatTravel.Tagged(humanoid.Parent, BoatTravel.Schema.SeatedTag)
+						    and rootPart.Position.Y < top - 2 then
+							rootPart.CFrame = CFrame.new(rootPart.Position.X, top + 5, rootPart.Position.Z)
+							rootPart.AssemblyLinearVelocity = Vector3.zero
+						end
+						return top
 					end
-					return top
-				end
-
 
 					Leviathan.Leviathan = function(arg)
 					local v16 = Leviathan.LeviathanTarget()
@@ -64935,13 +65029,16 @@ then
 
 				Leviathan.LeviLock = function()
 					local v16 = Leviathan.LeviathanTarget()
+					local seaBeasts = v4:FindFirstChild("SeaBeasts")
+					local present = SeaCombat and seaBeasts and SeaCombat.Present(seaBeasts)
+					local tracked = v16 or present
 					local v17, v18, v19 = andepzaiHub.GetBody()
 
 					local ok, result = pcall(function()
-						return v16:GetPivot()
+						return tracked and tracked:GetPivot()
 					end)
 
-					if v16 then
+					if tracked then
 						local v20 = v19
 						local v21 = ok
 						local v22 = result
@@ -64972,7 +65069,9 @@ then
 
 				Leviathan.LeviathanUp = function()
 					local map = v4:FindFirstChild("Map")
-					if not Leviathan.LeviathanTarget() and not (map and map:FindFirstChild("FrozenHeart")) then
+					local seaBeasts = v4:FindFirstChild("SeaBeasts")
+					local present = SeaCombat and seaBeasts and SeaCombat.Present(seaBeasts)
+					if not Leviathan.LeviathanTarget() and not present and not (map and map:FindFirstChild("FrozenHeart")) then
 						if os.clock() - (HubCore.LeviSeenAt or 0) < 30 then
 							return 100
 						end
@@ -65026,20 +65125,61 @@ then
 					task.wait(0.2)
 				end
 
+				Leviathan.FindDistance = function(position)
+					if not SeaCombat.Position(position) then
+						return nil
+					end
+					local ReplicatedStorage = game:GetService("ReplicatedStorage")
+					local guideModule = ReplicatedStorage:FindFirstChild(SeaCombat.Schema.GuideModule)
+					local guide = guideModule and HubCore.Need(guideModule)
+					if type(guide) ~= "table" or type(guide.GetNearestNPC) ~= "function"
+						or type(guide.GetDistance) ~= "function" then
+						return nil
+					end
+					local ok, nearestList = pcall(guide.GetNearestNPC, guide, position, SeaCombat.Schema.GuideRadius)
+					local nearest = ok and type(nearestList) == "table" and nearestList[1]
+					if not nearest then return nil end
+					local distanceOk, delta = pcall(function()
+						return guide:GetDistance(nearest) - position
+					end)
+					if not distanceOk or not SeaCombat.Position(delta) then return nil end
+					return math.floor(delta.Magnitude / SeaCombat.Schema.GuideDistanceScale)
+				end
+
+				Leviathan.SearchDestination = function(seat)
+					if not seat or not SeaCombat.Position(seat.Position) then
+						return WorldData.endlessSeaPoint, false
+					end
+					if type(Settings) == "table" and Settings["Will Back When over 10km"] then
+						local distance = Leviathan.FindDistance(seat.Position)
+						if distance and distance >= SeaCombat.Schema.SearchReturnAt then
+							return Vector3.new(
+								SeaCombat.Schema.SearchReturn.X,
+								seat.Position.Y,
+								SeaCombat.Schema.SearchReturn.Z
+							), true
+						end
+						if distance and distance <= SeaCombat.Schema.SearchResumeAt then
+							return WorldData.endlessSeaPoint, false
+						end
+					end
+					return WorldData.endlessSeaPoint, false
+				end
+
 				Leviathan.FindLeviathan = function(arg)
 				    local character, humanoid, root = andepzaiHub.GetBody()
 				    if not root then return end
 				    local hostBoat, host, wanted = Leviathan.FindHostBoat()
-				    if wanted and not hostBoat then
-				        arg.Log("Wait " .. (host and host.Name or "selected player") .. " Boat")
-				        return andepzaiHub.Wait(arg, 1)
-				    end
+				    if wanted and not hostBoat then return "Picked multi player has no boat out" end
 				    local boat = hostBoat or fn9()
 				    if not boat then
 				        arg.Log("Get Boat For Leviathan")
 				        return fn33(WorldData.endlessSeaPoint, arg.Token, {
 				            BoatKey = fn32(SeaDodge.seaEventBoat), StaysSeated = true, Smooth = true,
-				            ShouldStop = Leviathan.GateUp,
+				            ShouldStop = function()
+				                local seaBeasts = v4:FindFirstChild("SeaBeasts")
+				                return Leviathan.GateUp() or SeaCombat and seaBeasts and SeaCombat.Present(seaBeasts) ~= nil
+				            end,
 				        })
 				    end
 				    local seat = findBoatSeat(boat)
@@ -65064,11 +65204,16 @@ then
 				        if fn10(gate, seat.Position) > 250 then
 				            arg.Log("Sail To Gate")
 				            return Leviathan.SailSmooth(arg, boat, gate, function()
-				                return Leviathan.LeviathanTarget() ~= nil or Leviathan.Gate() ~= gate
+										local seaBeasts = v4:FindFirstChild("SeaBeasts")
+										return Leviathan.LeviathanTarget() ~= nil
+											or SeaCombat and seaBeasts and SeaCombat.Present(seaBeasts) ~= nil
+											or Leviathan.Gate() ~= gate
 				            end)
 				        end
 				        local watcher = Leviathan.Watcher()
-				        if watcher and not Leviathan.LeviathanTarget() then
+						local seaBeasts = v4:FindFirstChild("SeaBeasts")
+						if watcher and not Leviathan.LeviathanTarget()
+							and not (SeaCombat and seaBeasts and SeaCombat.Present(seaBeasts)) then
 				            hunt2.Leave()
 				            andepzaiHub.Talk(arg, watcher:GetPivot().Position, "Frozen Watcher", "OpenLeviathanGate")
 				            return andepzaiHub.Wait(arg, 3)
@@ -65080,13 +65225,22 @@ then
 				        arg.Log("Spy Stage " .. tostring(andepzaiHub.Invoke("InfoLeviathan", "1")))
 				    end
 				    arg.SailFrom = arg.SailFrom or os.clock()
+				    local destination, returning = Leviathan.SearchDestination(seat)
+				    if returning and not arg.SearchReturnNoted then
+				        arg.SearchReturnNoted = true
+				        arg.Log("Return To Leviathan Area")
+				    elseif not returning then
+				        arg.SearchReturnNoted = nil
+				    end
 				    arg.Progress = "Sail " .. math.floor((os.clock() - arg.SailFrom) / 60) .. "m"
 				    arg.Log("Sail To Find")
-				    return fn33(WorldData.endlessSeaPoint, arg.Token, {
+				    return fn33(destination, arg.Token, {
 				        Boat = boat, BoatKey = boat.Name, StaysSeated = true, Smooth = true, Flat = true,
 				        CruiseHeight = Leviathan.LeviSettings.SeaY, Speed = Leviathan.LeviSettings.Speed,
 				        ShouldStop = function()
-				            return Leviathan.GateUp() or Leviathan.LeviathanTarget() ~= nil
+									local seaBeasts = v4:FindFirstChild("SeaBeasts")
+									return Leviathan.GateUp() or Leviathan.LeviathanTarget() ~= nil
+										or SeaCombat and seaBeasts and SeaCombat.Present(seaBeasts) ~= nil
 				                or (wanted and Leviathan.LeviSettings.Host ~= host.Name)
 				        end,
 				    })
@@ -65138,67 +65292,11 @@ then
 				end
 
 				Leviathan.HostBoat = function()
-					local selected = tostring(Leviathan.LeviSettings.Host or "")
-					if selected == "" then
-						return nil, nil
-					end
-
-					local host = Players2:FindFirstChild(selected)
-					if not host then
-						local userId = tonumber(selected)
-						if userId then
-							pcall(function()
-								host = Players2:GetPlayerByUserId(userId)
-							end)
-						end
-					end
-					if not host then
-						return nil, nil
-					end
-
-					local boat = BoatTravel.FindBoat(host)
-					if boat then
-						return boat, host
-					end
-
-					local boats = workspace:FindFirstChild("Boats")
-					if boats then
-						for _, candidate in ipairs(boats:GetChildren()) do
-							if BoatTravel.AliveBoat(candidate) then
-								local matched = false
-								local ownerObject = candidate:FindFirstChild("Owner", true)
-								if ownerObject then
-									local ok, value = pcall(function()
-										return ownerObject.Value
-									end)
-									if ok and BoatTravel.OwnerMatches(value, host) then
-										matched = true
-									end
-								end
-
-								if not matched then
-									for key, value in pairs(candidate:GetAttributes()) do
-										local lower = string.lower(tostring(key))
-										if string.find(lower, "owner", 1, true)
-											or string.find(lower, "creator", 1, true)
-											or string.find(lower, "user", 1, true) then
-											if BoatTravel.OwnerMatches(value, host) then
-												matched = true
-												break
-											end
-										end
-									end
-								end
-
-								if matched and findBoatSeat(candidate) then
-									return candidate, host
-								end
-							end
-						end
-					end
-					return nil, host
+				    local selected = Leviathan.LeviSettings.Host
+				    local host = selected and Players2:FindFirstChild(selected)
+				    if not host then return nil, nil end
+				    return BoatTravel.FindBoat(host), host
 				end
-
 
 				Leviathan.FreeSeat = function(boat, humanoid)
 				    return BoatTravel.FreeSeat(boat, humanoid)
@@ -65277,37 +65375,26 @@ then
 					        return andepzaiHub.Wait(arg, 0.5)
 					    end
 					    local seat = Leviathan.FreeSeat(boat, humanoid)
-					    local ridePoint
-					    if seat then
-					        ridePoint = seat.Position + Vector3.new(0, 3, 0)
-					    else
-					        local ok, pivot = pcall(boat.GetPivot, boat)
-					        ridePoint = ok and pivot.Position + Vector3.new(0, 8, 0)
-					            or root.Position + Vector3.new(0, 8, 0)
-					        arg.Log("No Free Passenger Seat On " .. host.Name .. " Boat; follow deck")
+					    if not seat then
+					        arg.Log("No Free Passenger Seat On " .. host.Name .. " Boat")
+					        return andepzaiHub.Wait(arg, 1)
 					    end
-
-					    if (ridePoint - root.Position).Magnitude > 40 then
-					        arg.Log("Follow " .. host.Name .. " Boat")
-					        fn30(ridePoint, { Height = 0 })
-					        return andepzaiHub.Wait(arg, 0.15)
+					    if (seat.Position - root.Position).Magnitude > 40 then
+					        arg.Log("Fly To " .. host.Name .. " Boat")
+					        fn30(seat.Position + Vector3.new(0, 3, 0), { Height = 0 })
+					        return andepzaiHub.Wait(arg, 0.1)
 					    end
-
-					    if seat then
-					        arg.Log("Sit " .. host.Name .. " Boat")
-					        local ok, reason = fn31(boat, seat, humanoid, root, {
-					            IsActive = function()
-					                return getgenv().__NuBfFarm == arg.Token and Leviathan.LeviSettings.Host == host.Name
-					                    and andepzaiHub.IsOn("Start Multi Leviathan") and boat.Parent ~= nil
-					            end,
-					        })
-					        if not ok then arg.Log("Board " .. host.Name .. ": " .. tostring(reason)) end
-					    else
-					        arg.Log("Stand On " .. host.Name .. " Boat")
-					        fn30(ridePoint, { Height = 0 })
-					    end
+					    arg.Log("Sit " .. host.Name .. " Boat")
+					    local ok, reason = fn31(boat, seat, humanoid, root, {
+					        IsActive = function()
+					            return getgenv().__NuBfFarm == arg.Token and Leviathan.LeviSettings.Host == host.Name
+					                and andepzaiHub.IsOn("Start Multi Leviathan") and boat.Parent ~= nil
+					        end,
+					    })
+					    if not ok then arg.Log("Board " .. host.Name .. ": " .. tostring(reason)) end
 					    return andepzaiHub.Wait(arg, 0.2)
 					end
+
 				Leviathan.Players = function()
 					local tbl39 = {}
 
@@ -66662,8 +66749,8 @@ then
 				Desc = "Skills fire first, this hits in between",
 				Flag = "ZLeviWeapon",
 				Options = { "M1", "Dragonstorm" },
-				Default = Leviathan.LeviSettings.Weapon,
-				Callback = getgenv().__AZ_SetLeviathanWeapon,
+				Default = "M1",
+				Callback = andepzaiHub.Set(Leviathan.LeviSettings, "Weapon"),
 			})
 
 				andepzaiHub.Add(AutoReady.Ui.Leviathan, "Toggle", {
@@ -93875,21 +93962,8 @@ then
 				getgenv().__AZ_ChristmasModules = ChristmasModules
 		local function stepChristmas()
 			local mapName = workspace:GetAttribute("MAP")
-			if type(mapName) == "string" then
-				if mapName ~= "Sea3" then return end
-			elseif game.PlaceId ~= 7449423635 then
-				return
-			end
-			local eventActive = workspace:GetAttribute("ChristmasEventActive")
-			if eventActive == false then return end
-			if eventActive ~= true then
-				local christmasLoaded = remote("ChristmasEvent")
-					or remote("ChristmasSanta")
-					or workspace:FindFirstChild("ChristmasGiftBoxes")
-					or workspace:FindFirstChild("ChristmasSleighRide", true)
-					or #cs:GetTagged("ChristmasChimneyMouth") > 0
-				if not christmasLoaded then return end
-			end
+			if type(mapName) == "string" and mapName ~= "Sea3" then return end
+			if workspace:GetAttribute("ChristmasEventActive") == false then return end
 					if ChristmasModules.Present.Store() then return end
 					if ChristmasModules.Present.Hourly() then return end
 					if ChristmasModules.Present.Run() then return end
