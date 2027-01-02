@@ -4475,7 +4475,7 @@ local function buildAndepzaiIsland()
 end
 buildAndepzaiIsland()
 
-do
+local function buildAndepzaiWindow()
     local genv=getgenv()
     local Window={Flags={},Connections={},Language="English",Gui=gui,Lite=false,Index={}}
 	Runtime.CleanupManager:AdoptConnectionList(Window.Connections)
@@ -17758,6 +17758,7 @@ end)
     genv.__AZ_ZUI={CreateWindow=function(cfg) return Window end}
     genv.__AZ_ZWindow=Window
 end
+buildAndepzaiWindow()
 end
 
 
