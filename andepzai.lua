@@ -11187,7 +11187,7 @@ function DetectSeaEvents(b)
                     return owner.Value
                 end)
                 if ok and value ~= nil then
-                    ownerName = tostring(value)
+                    if typeof(value) == "Instance" and value:IsA("Player") then ownerName = value.Name else ownerName = tostring(value) end
                 end
             end
             local isOwnBoat = ownerName
@@ -11311,6 +11311,8 @@ function AutoSeabeast()
             getgenv().PathTerrorshark = b
         end
         getgenv().PathSpinBoat = b
+        local isSeaBeast = (b.Parent and b.Parent.Name == "SeaBeasts")
+            or string.find(string.lower(tostring(b.Name)), "seabeast", 1, true) ~= nil
         repeat
             local waitFn=getgenv().__AZ_TaskWait
             if type(waitFn)=="function" then
@@ -11323,7 +11325,7 @@ function AutoSeabeast()
             if not targetPart then
                 break
             end
-            if b:FindFirstChildWhichIsA("Humanoid") then
+            if isSeaBeast or b:FindFirstChildWhichIsA("Humanoid") then
                 if Settings["Use Dragonstorm For Sea Event"] then
                     if Settings["Auto Change Dragonstorm With Skull Guitar"] then
                         if not NameWeapon("Gun") or NameWeapon("Gun") ~= "Dragonstorm" then
@@ -11349,7 +11351,7 @@ function AutoSeabeast()
             else
                 local X = AZSeaEventPart(b)
                 if X then
-                    if b.Name == "SeaBeast1" then
+                    if isSeaBeast then
                         getgenv().PathSeaBeast = b
                         getgenv().AimPos = CFrame.new(X.Position.X, 40, X.Position.Z)
                     else
@@ -11359,7 +11361,7 @@ function AutoSeabeast()
                             t.Character.HumanoidRootPart.Position.Z
                         )
                     end
-                    if Settings["Use Dragonstorm For Sea Event"] and b.Name ~= "SeaBeast1" then
+                    if Settings["Use Dragonstorm For Sea Event"] and not isSeaBeast then
                         if Settings["Auto Change Dragonstorm With Skull Guitar"] then
                             if not NameWeapon("Gun") or NameWeapon("Gun") ~= "Dragonstorm" then
                                 game:GetService("ReplicatedStorage").Remotes.CommF_
@@ -28487,7 +28489,7 @@ then
 					fn37 = function(arg)
 						local healthBBG = arg:FindFirstChild("HealthBBG")
 						healthBBG = healthBBG and healthBBG:FindFirstChildWhichIsA("TextLabel", true)
-						healthBBG = healthBBG and string.match(healthBBG.Text, "^([%d,]+)/")
+						healthBBG = healthBBG and string.match(tostring(healthBBG.Text or ""), "([%d,]+)%s*/")
 
 						if healthBBG then
 							-- string.gsub returns (text, replacementCount).  Passing
@@ -28592,7 +28594,7 @@ then
 										return owner.Value
 									end)
 									if ok and value ~= nil then
-										ownerName = tostring(value)
+										if typeof(value) == "Instance" and value:IsA("Player") then ownerName = value.Name else ownerName = tostring(value) end
 									end
 								end
 								local isOwnBoat = ownerName
@@ -93608,8 +93610,21 @@ then
 				getgenv().__AZ_ChristmasModules = ChristmasModules
 		local function stepChristmas()
 			local mapName = workspace:GetAttribute("MAP")
-			if type(mapName) == "string" and mapName ~= "Sea3" then return end
-			if workspace:GetAttribute("ChristmasEventActive") == false then return end
+			if type(mapName) == "string" then
+				if mapName ~= "Sea3" then return end
+			elseif game.PlaceId ~= 7449423635 then
+				return
+			end
+			local eventActive = workspace:GetAttribute("ChristmasEventActive")
+			if eventActive == false then return end
+			if eventActive ~= true then
+				local christmasLoaded = remote("ChristmasEvent")
+					or remote("ChristmasSanta")
+					or workspace:FindFirstChild("ChristmasGiftBoxes")
+					or workspace:FindFirstChild("ChristmasSleighRide", true)
+					or #cs:GetTagged("ChristmasChimneyMouth") > 0
+				if not christmasLoaded then return end
+			end
 					if ChristmasModules.Present.Store() then return end
 					if ChristmasModules.Present.Hourly() then return end
 					if ChristmasModules.Present.Run() then return end
