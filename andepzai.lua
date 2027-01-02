@@ -2803,6 +2803,10 @@ local function section(page,name,description)
     return entry
 end
 local function control(sectionObj,name,height)
+    if type(sectionObj)~="table" then
+        error("menu section unavailable")
+    end
+    sectionObj.Elements=sectionObj.Elements or {}
     local row=mk("Frame",{Name="Control",BackgroundColor3=C.Row,BackgroundTransparency=.78,
         BorderSizePixel=0,LayoutOrder=#sectionObj.Elements+2,Size=UDim2.new(1,0,0,math.max(height or 47,UIS.TouchEnabled and 55 or 47))},sectionObj.Card)
     round(row,10);liquidSurface(row,"row")
@@ -3711,6 +3715,9 @@ local Tab={}
 Tab.__index=Tab
 local function sec(self)
     if not self.sec then Tab.Seperator(self,self.name) end
+    if type(self.sec)=="table" then
+        self.sec.Elements=self.sec.Elements or {}
+    end
     return self.sec
 end
 local function deadObj() return setmetatable({},{__index=function() return function() return false end end}) end
@@ -17354,7 +17361,10 @@ end)
         end
         local function alive() return STATE.Alive and genv.__AZ_ZAlive~=false end
         prog(.94,"Starting features")
-        task.spawn(function()
+        -- These builders create Roblox Instances. Keep them on the caller's
+        -- capable executor thread; Delta mobile can deny Instance access to a
+        -- nested task.spawn thread and then every menu control fails at once.
+        do
             -- Stages run in order BEFORE the menu is shown (they used to run after the island hit 100%).
             if alive() then prog(.95,"Multi race") pcall(addMultiRace) end
             task.wait(.5)
@@ -17422,7 +17432,7 @@ end)
             end
             local isl=genv.AndepzaiIsland
             if type(isl)=="table" and isl.LoadDone then isl.LoadDone(show) else show() end
-        end)
+        end
     end
     pcall(function()
         -- Match the reference hub: attack controls live under Setting Farm,
@@ -17517,7 +17527,9 @@ end)
                             "Menu build timed out; starting with partial UI and continuing late features")
                     end)
                 end
-                task.spawn(flush)
+                -- The file-end call invokes flush on the capable loader thread.
+                -- Do not move it to another task on mobile executors.
+                genv.__AZ_ZFlushPending=true
             end
         end
     end)
@@ -19680,7 +19692,7 @@ then
 						-- event is already present.
 						local humanoidRootPart = arg:FindFirstChild("HumanoidRootPart")
 							or arg:FindFirstChild("RootPart")
-							or arg.PrimaryPart
+							or (arg:IsA("Model") and arg.PrimaryPart)
 							or arg:FindFirstChildWhichIsA("BasePart")
 						local flag6 = humanoid ~= nil
 
