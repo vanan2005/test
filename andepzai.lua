@@ -50865,6 +50865,11 @@ then
 								end
 								getgenv().__AZ_SetSeaEventWeapons(pickedWeapons)
 							end
+							local oldRepair = type(Settings) == "table" and Settings["Auto Repair Ur Ship"]
+							if oldRepair == true then
+								SeaDodge.autoRepair = true
+								getgenv().__AZ_SetSeaRepair(true)
+							end
 						end
 
 					ui.Section = ui.SeaHunt:AddSection({
