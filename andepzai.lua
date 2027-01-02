@@ -4198,7 +4198,7 @@ on(UIS,UIS.InputBegan,function(input,gpe)
     if key and input.KeyCode==key then setWindowVisible(not win.Visible) end
 end)
 
-do
+local function buildAndepzaiIsland()
     local ENV = getgenv()
     local CFG = {
         TITLE = "Andepzai 1.4",
@@ -4473,6 +4473,7 @@ do
     end)
     render()
 end
+buildAndepzaiIsland()
 
 do
     local genv=getgenv()
