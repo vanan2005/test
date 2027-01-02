@@ -18890,6 +18890,15 @@ then
 					local Players = game:GetService("Players")
 					local genv = getgenv()
 					local v = nil
+						local frameSignal
+						pcall(function()
+							frameSignal = RunService.PreSimulation
+						end)
+						if not frameSignal then
+							pcall(function()
+								frameSignal = RunService.Heartbeat
+							end)
+						end
 
 					local tbl18 = {
 						Enum.HumanoidStateType.Freefall,
@@ -19351,8 +19360,13 @@ then
 							return
 						end
 						local f, V = g <= I and D or O.Position + T * (I / g), T * Vector3.new(1, 0, 1)
-						if V.Magnitude > 1 then
+						if fn43(V) and V.Magnitude > 0.001 then
 							Y.f = V.Unit
+						elseif not fn43(Y.f) or Y.f.Magnitude <= 0.001 then
+							-- A vertical target has no horizontal look vector. Keep the
+							-- controller's orientation valid instead of passing nil or a
+							-- zero vector to CFrame.lookAt.
+							Y.f = Vector3.new(0, 0, -1)
 						end
                         -- The previous implementation calculated a bounded
                         -- step, then discarded it and assigned O.CFrame.  That
@@ -19554,15 +19568,20 @@ then
 						local hd = tbl20.hd
 						v = tbl20
 						v20.__BFCustomTween = hd
-						if
-							pcall(function()
-								tbl20.cn = RunService.PreSimulation:Connect(function(Y)
-									if not (pcall(fn49, tbl20, Y)) then
-										fn46(tbl20, "Error", "Move Failed: Frame Update Error")
-									end
-								end)
+						if not frameSignal or type(frameSignal.Connect) ~= "function" then
+							fn46(tbl20, "Error", "Move Failed: Frame Signal Unavailable")
+							return nil, tbl20.er
+						end
+						local connected, connection = pcall(function()
+							return frameSignal:Connect(function(Y)
+								local updated, updateError = pcall(fn49, tbl20, Y)
+								if not updated then
+									fn46(tbl20, "Error", "Move Failed: Frame Update Error: " .. tostring(updateError))
+								end
 							end)
-						then
+						end)
+						if connected and connection then
+							tbl20.cn = connection
 							return tbl20.hd
 						end
 						fn46(tbl20, "Error", "Move Failed: Frame Connection Error")
@@ -19748,17 +19767,27 @@ then
 						character = character and character:FindFirstChild("HumanoidRootPart")
 						local position, magnitude, min, tweenSpeed, v, v23, n2
 						local function requestMove()
-							local handle, reason = v3(arg, arg2)
-							if handle then
+							local controllerOk, handle, reason = pcall(v3, arg, arg2)
+							if controllerOk and handle then
 								return handle
+							end
+							if not controllerOk then
+								reason = "Move Failed: Controller Error: " .. tostring(handle)
+								handle = nil
 							end
 							local fallbackPosition = position
 							if not fallbackPosition and targetKind == "Instance" then
-								local targetRoot =
-									arg:FindFirstChild("HumanoidRootPart")
-									or arg:FindFirstChild("RootPart")
-									or arg.PrimaryPart
-									or arg:FindFirstChildWhichIsA("BasePart", true)
+								local targetObject = arg
+								if targetObject:IsA("Player") then
+									targetObject = targetObject.Character
+								end
+								local targetRoot = targetObject
+									and (
+										targetObject:FindFirstChild("HumanoidRootPart")
+										or targetObject:FindFirstChild("RootPart")
+										or targetObject.PrimaryPart
+										or targetObject:FindFirstChildWhichIsA("BasePart", true)
+									)
 								fallbackPosition = targetRoot and targetRoot.Position
 							end
 							if fallbackPosition and character and type(B) == "function" then
@@ -35428,6 +35457,38 @@ then
 
 						HubCore.MasteryFinish = masteryFinish
 
+						local questGiverCache = {}
+						local function resolveQuestGiver(questName)
+							local mapped = WorldData.questGiverByQuest[questName]
+							if type(mapped) == "string" and mapped ~= "" then
+								return mapped
+							end
+							if questGiverCache[questName] then
+								return questGiverCache[questName]
+							end
+							local guideModule = ReplicatedStorage:FindFirstChild("GuideModule")
+							if not guideModule then
+								return nil
+							end
+							local loaded, guide = pcall(fn3, guideModule)
+							local npcList = loaded and guide and guide.Data and guide.Data.NPCList
+							if type(npcList) ~= "table" then
+								return nil
+							end
+							for _, npc in pairs(npcList) do
+								if
+									type(npc) == "table"
+									and npc.InternalQuestName == questName
+									and type(npc.NPCName) == "string"
+									and npc.NPCName ~= ""
+								then
+									questGiverCache[questName] = npc.NPCName
+									return npc.NPCName
+								end
+							end
+							return nil
+						end
+
 						local function fn118(arg2, arg3, noGiverLogged, arg4, arg5)
 							if not noGiverLogged then
 								return false
@@ -35443,9 +35504,14 @@ then
 									if arg2 then
 										return false
 									end
-									v28 = WorldData.questGiverByQuest[noGiverLogged]
+									v28 = resolveQuestGiver(noGiverLogged)
+									local workspaceNpcs = v4:FindFirstChild("NPCs")
+									local replicatedNpcs = ReplicatedStorage:FindFirstChild("NPCs")
 									v29 = v28
-										and (v4.NPCs:FindFirstChild(v28) or ReplicatedStorage.NPCs:FindFirstChild(v28))
+										and (
+											(workspaceNpcs and workspaceNpcs:FindFirstChild(v28))
+											or (replicatedNpcs and replicatedNpcs:FindFirstChild(v28))
+										)
 									v30, v31, v32 = fn5(localPlayer.Character)
 									flag8 = not v29
 
@@ -38795,10 +38861,65 @@ then
 							if type(v) ~= "table" then
 								return nil
 							end
+							local function levelFarmTaskMob(task)
+								if type(task) ~= "table" then
+									return nil
+								end
+								for mobName, amount in pairs(task) do
+									local count
+									if type(amount) == "table" then
+										count = tonumber(amount.Amount or amount.Count or amount.Required)
+									else
+										count = tonumber(amount)
+									end
+									if type(mobName) == "string" and count and count > 1 then
+										return mobName:gsub("_", " ")
+									end
+								end
+								return nil
+							end
+							local function levelFarmSpecialPlan(questName, questId, mobName)
+								local questList = v[questName]
+								local entry = questList and (questList[questId] or questList[tostring(questId)])
+								if type(entry) ~= "table" or type(entry.Task) ~= "table" then
+									return nil
+								end
+								for taskName, amount in pairs(entry.Task) do
+									local count = type(amount) == "table"
+										and tonumber(amount.Amount or amount.Count or amount.Required)
+										or tonumber(amount)
+									if tostring(taskName):gsub("_", " ") == mobName and count and count > 1 then
+										return {
+											InternalQuestName = questName,
+											QuestId = questId,
+											Mob = mobName,
+											Entry = entry,
+										}
+									end
+								end
+								return nil
+							end
+							if v23 == "Sea2" and level >= 700 then
+								local special = levelFarmSpecialPlan("FountainQuest", 2, "Galley Captain")
+								if special then
+									return special
+								end
+							elseif v23 == "Sea3" and level >= 1500 then
+								local special = levelFarmSpecialPlan("ForgottenQuest", 2, "Water Fighter")
+								if special then
+									return special
+								end
+							end
+							local excluded = {
+								BartiloQuest = true,
+								CitizenQuest = true,
+								ImpelQuest = true,
+								Trainees = true,
+							}
 							local team = localPlayer and localPlayer.Team
 							local best
 							for questName, questList in pairs(v) do
-								if WorldData.questGiverByQuest[questName] and type(questList) == "table" then
+								if not excluded[questName] and resolveQuestGiver(questName) and type(questList) == "table" then
 									local teamBlocked =
 										questName == "BanditQuest1"
 										and team
@@ -38813,9 +38934,9 @@ then
 												and type(entry.LevelReq) == "number"
 												and entry.LevelReq <= level
 												and type(entry.Task) == "table"
-												and next(entry.Task)
+												and levelFarmTaskMob(entry.Task)
 											then
-												local mobName = next(entry.Task)
+												local mobName = levelFarmTaskMob(entry.Task)
 												if
 													not best
 													or entry.LevelReq > best.Entry.LevelReq
