@@ -28,10 +28,17 @@ const features = [
 const tests = fs.readFileSync(new URL('boat-travel.spec.luau', import.meta.url), 'utf8');
 const source = tests.replace('-- INSERT_BOAT_TRAVEL_FACTORY', controller)
     .replace('-- INSERT_LEVIATHAN_FEATURES', features);
+const combatSpec = fs.readFileSync(new URL('sea-combat.spec.luau', import.meta.url), 'utf8');
+const combatSource = combatSpec.replace('-- INSERT_SEA_COMBAT_FACTORY', main.slice(
+    main.indexOf('-- AZ_SEA_COMBAT_BEGIN'),
+    main.indexOf('-- AZ_SEA_COMBAT_END')
+));
 const state = await LuauState.createAsync({ print: (...args) => console.log(...args) });
 try {
-    for (const signature of ['fn33 = function(', 'fn22 = function(', 'Leviathan.FindLeviathan = function(',
-        'Leviathan.HostHarpoon = function(']) {
+    for (const signature of ['fn33 = function(', 'fn22 = function(', 'local function fn68(',
+        'Leviathan.FindLeviathan = function(', 'Leviathan.HostHarpoon = function(',
+        'Leviathan.LeviathanTarget = function(', 'Leviathan.LeviathanFight = function(',
+        'fn19 = function(', 'fn20 = function(', 'fn21 = function(']) {
         const first = main.indexOf(signature);
         const lineStart = main.lastIndexOf('\n', first) + 1;
         const indent = main.slice(lineStart, first);
@@ -41,10 +48,19 @@ try {
         state.loadstring(main.slice(first, last + terminal.length), signature, true);
         console.log(`[LUAU COMPILE][OK] ${signature}`);
     }
+    const combatBegin = main.indexOf('-- AZ_SEA_COMBAT_BEGIN');
+    const combatEnd = main.indexOf('-- AZ_SEA_COMBAT_END', combatBegin);
+    if (combatBegin < 0 || combatEnd < 0) throw new Error('SeaCombat source markers missing');
+    state.loadstring(main.slice(combatBegin, combatEnd), 'SeaCombat factory', true);
+    console.log('[LUAU COMPILE][OK] SeaCombat factory');
     const run = state.loadstring(source, fileURLToPath(new URL('boat-travel.spec.luau', import.meta.url)), true);
     const result = await run();
     if (!Array.isArray(result) || !(result[0] > 0)) throw new Error('No tests executed');
     console.log(`[MOCK LUAU][OK] ${result[0]} regression cases; Roblox client/server not exercised`);
+    const runCombat = state.loadstring(combatSource, fileURLToPath(new URL('sea-combat.spec.luau', import.meta.url)), true);
+    const combatResult = await runCombat();
+    if (!Array.isArray(combatResult) || !(combatResult[0] > 0)) throw new Error('No SeaCombat tests executed');
+    console.log(`[MOCK LUAU][OK] ${combatResult[0]} SeaCombat cases; Roblox client/server not exercised`);
 } finally {
     state.destroy();
 }

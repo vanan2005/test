@@ -8,12 +8,15 @@ npm --prefix tests test
 ```
 
 The runner parses both complete scripts, then extracts the actual `BoatTravel`
-controller and Multi Leviathan functions from `andepzai.lua` and executes them in
+controller, `SeaCombat` factory, and selected Sea Event and Leviathan functions
+from `andepzai.lua` and executes them in
 Luau Web with mocked Roblox services. It does not connect to Roblox or fire any
 real remotes. Compiling the complete monolithic main script with this WASM runner
 raises `WebAssembly.Exception` for both the pre-change and changed versions;
 the cause is unresolved, so complete main-script compilation is not verified.
 The extracted controller and feature functions are compiled and executed here.
+The mock suite also checks boolean-map Sea Event selections, crew aliases, the
+brigade filter, and the supplied Leviathan stand heights.
 
 Reference material supplied by the user:
 
