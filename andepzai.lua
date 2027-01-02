@@ -10504,6 +10504,11 @@ SettingSeaEventSection.CreateToggle(
     },
     function(l)
         SaveSettings("Use Dragonstorm For Sea Event", l)
+        getgenv().__AZ_LeviathanWeaponWanted = l == true and "Dragonstorm" or "M1"
+        local setLeviathanWeapon = getgenv().__AZ_SetLeviathanWeapon
+        if type(setLeviathanWeapon) == "function" then
+            pcall(setLeviathanWeapon, getgenv().__AZ_LeviathanWeaponWanted)
+        end
     end
 )
 end)
@@ -63693,7 +63698,11 @@ then
 				BossSummon = {}
 					Leviathan = {
 						LeviSettings = {
-							Weapon = "M1",
+							Weapon = (type(Settings) == "table"
+								and (Settings["ZLeviWeapon"] == "Dragonstorm"
+									or Settings["Use Dragonstorm For Sea Event"] == true))
+								and "Dragonstorm"
+								or "M1",
 							Speed = 400,
 							SeaY = 150,
 							MaxY = 600,
@@ -63701,6 +63710,9 @@ then
 							AutoHarpoon = false,
 							AutoFireHeart = false,
 							HeartOwner = nil,
+							Host = type(Settings) == "table"
+								and (Settings["ZLeviHost"] or Settings["Select Multi Target"])
+								or nil,
 							-- The reference source attacks segments in a fixed order. Keep the
 							-- switch in the live Leviathan job so it cannot create a second loop.
 							MultiSegments = false,
@@ -63727,6 +63739,17 @@ then
 						Leviathan.LeviSettings.HeartOwner = tostring(Settings["Select Owner Boat Beast Hunter"])
 					end
 					end
+				getgenv().__AZ_SetLeviathanWeapon = function(value)
+					local textValue = string.lower(tostring(value or ""))
+					local weapon = string.find(textValue, "dragon", 1, true) and "Dragonstorm" or "M1"
+					Leviathan.LeviSettings.Weapon = weapon
+					getgenv().__AZ_LeviathanWeaponWanted = weapon
+					return weapon
+				end
+				local pendingWeapon = getgenv().__AZ_LeviathanWeaponWanted
+				if pendingWeapon ~= nil then
+					Leviathan.LeviSettings.Weapon = pendingWeapon == "Dragonstorm" and "Dragonstorm" or "M1"
+				end
 				if getgenv().__AZ_LeviathanMultiWanted ~= nil then
 					Leviathan.LeviSettings.MultiSegments = getgenv().__AZ_LeviathanMultiWanted == true
 				end
@@ -64408,34 +64431,33 @@ then
 				end
 
 				Leviathan.LeviathanRank = function(arg)
-					local health = arg:FindFirstChild("Health")
-
-					if health then
-						if health.Value <= 0 then
-							return
-						end
-
-						if arg.Name == "Leviathan Tail" and arg:GetAttribute("HealthEnabled") then
-							return 1
-						end
-
-							if arg.Name == "Leviathan Segment" then
-								-- When Multi Attack is enabled, segments are selected by the
-								-- dedicated ordered selector below. Do not let the normal
-								-- target scan pick the same segment a second time.
-								if Leviathan.LeviSettings.MultiSegments then
-									return
-								end
-								return 2
-						end
-
-						if arg.Name == "Leviathan" and not arg:GetAttribute("Armored") then
-							return 3
-						end
-
+					if not arg or not arg.Parent then
 						return
 					end
+					local health = arg:FindFirstChild("Health") or arg:FindFirstChild("Health", true)
+					local value = health and tonumber(health.Value)
+					if not value or value <= 0 then
+						return
+					end
+
+					if arg.Name == "Leviathan Tail" and arg:GetAttribute("HealthEnabled") then
+						return 1
+					end
+
+					if arg.Name == "Leviathan Segment" then
+						-- Multi mode owns segment selection and damage limits. The normal
+						-- scan must not select the same segment a second time.
+						if Leviathan.LeviSettings.MultiSegments then
+							return
+						end
+						return 2
+					end
+
+					if arg.Name == "Leviathan" and not arg:GetAttribute("Armored") then
+						return 3
+					end
 				end
+
 
 					Leviathan.MultiSegmentDamageState = setmetatable({}, { __mode = "k" })
 
@@ -64475,37 +64497,53 @@ then
 					end
 
 					Leviathan.MultiSegmentTarget = function()
-						if not Leviathan.LeviSettings.MultiSegments then
-							return
-						end
+					if not Leviathan.LeviSettings.MultiSegments then
+						return
+					end
 
-						local seaBeasts = v4:FindFirstChild("SeaBeasts")
-						if not seaBeasts then
-							return
-						end
+					local seaBeasts = v4:FindFirstChild("SeaBeasts")
+					if not seaBeasts then
+						return
+					end
 
-						local segments = {}
-						for _, child in ipairs(seaBeasts:GetChildren()) do
-							if child.Name == "Leviathan Segment" then
-								local health = child:FindFirstChild("Health")
-								if health and tonumber(health.Value) and tonumber(health.Value) > 0 then
-									segments[tostring(child:GetAttribute("SegmentId"))] = child
+					local segments = {}
+					local fallback = {}
+					for _, child in ipairs(seaBeasts:GetChildren()) do
+						if child.Name == "Leviathan Segment" then
+							local health = child:FindFirstChild("Health") or child:FindFirstChild("Health", true)
+							local value = health and tonumber(health.Value)
+							if value and value > 0 then
+								local id = tonumber(child:GetAttribute("SegmentId"))
+								if id then
+									segments[tostring(id)] = child
+								else
+									table.insert(fallback, child)
 								end
 							end
 						end
+					end
 
-						local limit = tonumber(Leviathan.LeviSettings.MultiSegmentDamage) or 30000
-						if limit <= 0 then
-							limit = math.huge
-						end
+					local limit = tonumber(Leviathan.LeviSettings.MultiSegmentDamage) or 30000
+					if limit <= 0 then
+						limit = math.huge
+					end
 
-						for _, id in ipairs(Leviathan.LeviSettings.MultiSegmentIds or { 2, 3, 4 }) do
-							local segment = segments[tostring(id)]
-							if segment and Leviathan.MultiSegmentDamageOf(segment) < limit then
-								return segment
-							end
+					for _, id in ipairs(Leviathan.LeviSettings.MultiSegmentIds or { 2, 3, 4 }) do
+						local segment = segments[tostring(id)]
+						if segment and Leviathan.MultiSegmentDamageOf(segment) < limit then
+							return segment
 						end
 					end
+
+					-- A few live layouts omit SegmentId while the segment is streaming.
+					-- Use the remaining live segment instead of stopping the entire hunt.
+					for _, segment in ipairs(fallback) do
+						if Leviathan.MultiSegmentDamageOf(segment) < limit then
+							return segment
+						end
+					end
+				end
+
 
 					getgenv().__AZ_SetLeviathanMultiSegments = function(value)
 						getgenv().__AZ_LeviathanMultiWanted = value == true
@@ -64548,85 +64586,27 @@ then
 					end
 
 				Leviathan.LeviathanTarget = function()
-						local multiSegment = Leviathan.MultiSegmentTarget()
-						if multiSegment then
-							return multiSegment
-						end
+					local multiSegment = Leviathan.MultiSegmentTarget()
+					if multiSegment then
+						return multiSegment
+					end
 
 					local seaBeasts = v4:FindFirstChild("SeaBeasts")
-
-					if seaBeasts then
-						local children, v16, v17 = seaBeasts:GetChildren()
-						local huge = math.huge
-						local v18 = nil
-
-						for _, v21 in children, v16, v17 do
-							local v22 = Leviathan.LeviathanRank(v21)
-
-							if v22 then
-								local v23 = huge
-
-								local v27 = v18
-								local v28 = v22
-								local v29 = v23
-
-								if v28 < v29 then
-									huge = v28
-									v18 = v21
-								else
-									local v34 = v27
-									huge = v29
-									v18 = v34
-								end
-							end
-						end
-
-						return v18
+					if not seaBeasts then
+						return nil
 					end
-				end
 
-				Leviathan.FrozenUp = function()
-					local origin = v4:FindFirstChild("_WorldOrigin")
-					local locations = origin and origin:FindFirstChild("Locations")
-					local map = v4:FindFirstChild("Map")
-					return locations and locations:FindFirstChild("Frozen Dimension") ~= nil
-						or map and map:FindFirstChild("LeviathanGate") ~= nil
-				end
-
-				Leviathan.Watcher = function()
-					local tbl39 = {}
-					local npCs = v4:FindFirstChild("NPCs")
-					local npCs2 = game:GetService("ReplicatedStorage"):FindFirstChild("NPCs")
-					if npCs then table.insert(tbl39, npCs) end
-					if npCs2 then table.insert(tbl39, npCs2) end
-
-					for _, v18 in tbl39 do
-						local frozenWatcher = v18:FindFirstChild("Frozen Watcher")
-
-						if frozenWatcher then
-							local v22 = frozenWatcher
-
-							if v22:GetPivot().Position.Y > -5000 then
-								return v22
-							end
+					local best, bestRank
+					for _, target in ipairs(seaBeasts:GetChildren()) do
+						local rank = Leviathan.LeviathanRank(target)
+						if rank and (not bestRank or rank < bestRank) then
+							best = target
+							bestRank = rank
 						end
 					end
+					return best
 				end
 
-				Leviathan.HeartBoat = function()
-					local ownerName = Leviathan.LeviSettings.HeartOwner
-					if not ownerName or ownerName == "" or ownerName == "Your Boat" or ownerName == Players2.LocalPlayer.Name then
-						return fn9()
-					end
-
-					for _, boat in ipairs(v4.Boats:GetChildren()) do
-						local owner = boat:FindFirstChild("Owner")
-						local seat = boat:FindFirstChildWhichIsA("VehicleSeat", true)
-						if owner and tostring(owner.Value) == ownerName and seat and seat.Position.Y >= 2 then
-							return boat
-						end
-					end
-				end
 
 				Leviathan.Harpoon = function(arg, arg2)
 					local inside = arg2:FindFirstChild("Inside")
@@ -64798,6 +64778,18 @@ then
 							return task.wait(0.1)
 						end
 						arg.Log("Fight " .. arg2.Name)
+						local useDragonstorm = Leviathan.LeviSettings.Weapon == "Dragonstorm"
+						if useDragonstorm then
+							local dragonstorm = fn39(v17, v18, arg.Log)
+							if dragonstorm then
+								local ok, delay = pcall(fireGun, dragonstorm, humanoidRootPart)
+								if ok and type(delay) == "number" then
+									return task.wait(math.clamp(delay, 0.05, 0.25))
+								end
+								return task.wait(0.1)
+							end
+						end
+
 						local v25, v26, v27 = fn19()
 
 						if v25 then
@@ -64836,16 +64828,9 @@ then
 							end
 						end
 
-						if Leviathan.LeviSettings.Weapon == "Dragonstorm" then
-							local v28 = fn39(v23, v24, arg.Log)
-
-							if v28 then
-								pcall(fireGun, v28, humanoidRootPart)
-							end
-
-							return task.wait(0.1)
+						if useDragonstorm then
+							arg.Log("Dragonstorm unavailable; use skills/M1")
 						end
-
 						local weaponKind = HubCore.StatKind()
 						if fn7(weaponKind) ~= true then
 							arg.Log("Equip " .. weaponKind)
@@ -64898,28 +64883,36 @@ then
 				end
 
 				Leviathan.KeepAfloat = function()
-						if not Leviathan.LeviSettings.Surface then
-							return nil
-						end
-						local map = v4:FindFirstChild("Map")
-						local plane = map and map:FindFirstChild("WaterBase-Plane")
-						if not plane then
-							return nil
-						end
+					if not Leviathan.LeviSettings.Surface then
+						return nil
+					end
+
+					local map = v4:FindFirstChild("Map")
+					local plane = (map and map:FindFirstChild("WaterBase-Plane"))
+						or v4:FindFirstChild("WaterBase-Plane", true)
+					if not plane or not plane:IsA("BasePart") then
+						return nil
+					end
+
+					pcall(function()
 						if plane.Size.Y < 113 then
 							plane.Size = Vector3.new(1000, 113, 1000)
 						end
 						plane.CanCollide = true
-						local top = plane.Position.Y + plane.Size.Y / 2
-						local _, humanoid, rootPart = andepzaiHub.GetBody()
-						if rootPart and humanoid and not BoatTravel.CurrentSeat(humanoid.Parent, humanoid)
-						    and not BoatTravel.Tagged(humanoid.Parent, BoatTravel.Schema.SeatedTag)
-						    and rootPart.Position.Y < top - 2 then
-							rootPart.CFrame = CFrame.new(rootPart.Position.X, top + 5, rootPart.Position.Z)
-							rootPart.AssemblyLinearVelocity = Vector3.zero
-						end
-						return top
+					end)
+
+					local top = plane.Position.Y + plane.Size.Y / 2
+					local _, humanoid, rootPart = andepzaiHub.GetBody()
+					if rootPart and humanoid and humanoid.Health > 0
+						and not BoatTravel.CurrentSeat(humanoid.Parent, humanoid)
+						and not BoatTravel.Tagged(humanoid.Parent, BoatTravel.Schema.SeatedTag)
+						and rootPart.Position.Y < top - 2 then
+						rootPart.CFrame = CFrame.new(rootPart.Position.X, top + 5, rootPart.Position.Z)
+						rootPart.AssemblyLinearVelocity = Vector3.zero
 					end
+					return top
+				end
+
 
 					Leviathan.Leviathan = function(arg)
 					local v16 = Leviathan.LeviathanTarget()
@@ -65037,7 +65030,10 @@ then
 				    local character, humanoid, root = andepzaiHub.GetBody()
 				    if not root then return end
 				    local hostBoat, host, wanted = Leviathan.FindHostBoat()
-				    if wanted and not hostBoat then return "Picked multi player has no boat out" end
+				    if wanted and not hostBoat then
+				        arg.Log("Wait " .. (host and host.Name or "selected player") .. " Boat")
+				        return andepzaiHub.Wait(arg, 1)
+				    end
 				    local boat = hostBoat or fn9()
 				    if not boat then
 				        arg.Log("Get Boat For Leviathan")
@@ -65142,11 +65138,67 @@ then
 				end
 
 				Leviathan.HostBoat = function()
-				    local selected = Leviathan.LeviSettings.Host
-				    local host = selected and Players2:FindFirstChild(selected)
-				    if not host then return nil, nil end
-				    return BoatTravel.FindBoat(host), host
+					local selected = tostring(Leviathan.LeviSettings.Host or "")
+					if selected == "" then
+						return nil, nil
+					end
+
+					local host = Players2:FindFirstChild(selected)
+					if not host then
+						local userId = tonumber(selected)
+						if userId then
+							pcall(function()
+								host = Players2:GetPlayerByUserId(userId)
+							end)
+						end
+					end
+					if not host then
+						return nil, nil
+					end
+
+					local boat = BoatTravel.FindBoat(host)
+					if boat then
+						return boat, host
+					end
+
+					local boats = workspace:FindFirstChild("Boats")
+					if boats then
+						for _, candidate in ipairs(boats:GetChildren()) do
+							if BoatTravel.AliveBoat(candidate) then
+								local matched = false
+								local ownerObject = candidate:FindFirstChild("Owner", true)
+								if ownerObject then
+									local ok, value = pcall(function()
+										return ownerObject.Value
+									end)
+									if ok and BoatTravel.OwnerMatches(value, host) then
+										matched = true
+									end
+								end
+
+								if not matched then
+									for key, value in pairs(candidate:GetAttributes()) do
+										local lower = string.lower(tostring(key))
+										if string.find(lower, "owner", 1, true)
+											or string.find(lower, "creator", 1, true)
+											or string.find(lower, "user", 1, true) then
+											if BoatTravel.OwnerMatches(value, host) then
+												matched = true
+												break
+											end
+										end
+									end
+								end
+
+								if matched and findBoatSeat(candidate) then
+									return candidate, host
+								end
+							end
+						end
+					end
+					return nil, host
 				end
+
 
 				Leviathan.FreeSeat = function(boat, humanoid)
 				    return BoatTravel.FreeSeat(boat, humanoid)
@@ -65225,26 +65277,37 @@ then
 					        return andepzaiHub.Wait(arg, 0.5)
 					    end
 					    local seat = Leviathan.FreeSeat(boat, humanoid)
-					    if not seat then
-					        arg.Log("No Free Passenger Seat On " .. host.Name .. " Boat")
-					        return andepzaiHub.Wait(arg, 1)
+					    local ridePoint
+					    if seat then
+					        ridePoint = seat.Position + Vector3.new(0, 3, 0)
+					    else
+					        local ok, pivot = pcall(boat.GetPivot, boat)
+					        ridePoint = ok and pivot.Position + Vector3.new(0, 8, 0)
+					            or root.Position + Vector3.new(0, 8, 0)
+					        arg.Log("No Free Passenger Seat On " .. host.Name .. " Boat; follow deck")
 					    end
-					    if (seat.Position - root.Position).Magnitude > 40 then
-					        arg.Log("Fly To " .. host.Name .. " Boat")
-					        fn30(seat.Position + Vector3.new(0, 3, 0), { Height = 0 })
-					        return andepzaiHub.Wait(arg, 0.1)
+
+					    if (ridePoint - root.Position).Magnitude > 40 then
+					        arg.Log("Follow " .. host.Name .. " Boat")
+					        fn30(ridePoint, { Height = 0 })
+					        return andepzaiHub.Wait(arg, 0.15)
 					    end
-					    arg.Log("Sit " .. host.Name .. " Boat")
-					    local ok, reason = fn31(boat, seat, humanoid, root, {
-					        IsActive = function()
-					            return getgenv().__NuBfFarm == arg.Token and Leviathan.LeviSettings.Host == host.Name
-					                and andepzaiHub.IsOn("Start Multi Leviathan") and boat.Parent ~= nil
-					        end,
-					    })
-					    if not ok then arg.Log("Board " .. host.Name .. ": " .. tostring(reason)) end
+
+					    if seat then
+					        arg.Log("Sit " .. host.Name .. " Boat")
+					        local ok, reason = fn31(boat, seat, humanoid, root, {
+					            IsActive = function()
+					                return getgenv().__NuBfFarm == arg.Token and Leviathan.LeviSettings.Host == host.Name
+					                    and andepzaiHub.IsOn("Start Multi Leviathan") and boat.Parent ~= nil
+					            end,
+					        })
+					        if not ok then arg.Log("Board " .. host.Name .. ": " .. tostring(reason)) end
+					    else
+					        arg.Log("Stand On " .. host.Name .. " Boat")
+					        fn30(ridePoint, { Height = 0 })
+					    end
 					    return andepzaiHub.Wait(arg, 0.2)
 					end
-
 				Leviathan.Players = function()
 					local tbl39 = {}
 
@@ -66599,8 +66662,8 @@ then
 				Desc = "Skills fire first, this hits in between",
 				Flag = "ZLeviWeapon",
 				Options = { "M1", "Dragonstorm" },
-				Default = "M1",
-				Callback = andepzaiHub.Set(Leviathan.LeviSettings, "Weapon"),
+				Default = Leviathan.LeviSettings.Weapon,
+				Callback = getgenv().__AZ_SetLeviathanWeapon,
 			})
 
 				andepzaiHub.Add(AutoReady.Ui.Leviathan, "Toggle", {
