@@ -19731,9 +19731,52 @@ then
 					end
 
 					fn30 = function(arg, arg2)
+						-- Movement callers are allowed to omit options.  The old path
+						-- indexed arg2 before normalising it, so one nil-options call
+						-- aborted the whole farm worker instead of falling back safely.
+						if type(arg2) ~= "table" then
+							arg2 = {}
+						end
+						if typeof(arg) == "CFrame" then
+							arg = arg.Position
+						end
+						local targetKind = typeof(arg)
+						if targetKind ~= "Vector3" and targetKind ~= "Instance" then
+							return nil, "Move Failed: Invalid Target"
+						end
 						local character = game:GetService("Players").LocalPlayer.Character
 						character = character and character:FindFirstChild("HumanoidRootPart")
 						local position, magnitude, min, tweenSpeed, v, v23, n2
+						local function requestMove()
+							local handle, reason = v3(arg, arg2)
+							if handle then
+								return handle
+							end
+							local fallbackPosition = position
+							if not fallbackPosition and targetKind == "Instance" then
+								local targetRoot =
+									arg:FindFirstChild("HumanoidRootPart")
+									or arg:FindFirstChild("RootPart")
+									or arg.PrimaryPart
+									or arg:FindFirstChildWhichIsA("BasePart", true)
+								fallbackPosition = targetRoot and targetRoot.Position
+							end
+							if fallbackPosition and character and type(B) == "function" then
+								local height = tonumber(arg2.Height) or 0
+								local speed = tonumber(arg2.Speed) or tonumber(tbl8.TweenSpeed) or 350
+								local fallbackOk, fallback = pcall(
+									B,
+									character,
+									CFrame.new(fallbackPosition + Vector3.new(0, height, 0)),
+									speed,
+									2.5
+								)
+								if fallbackOk and fallback then
+									return fallback
+								end
+							end
+							return handle, reason
+						end
 
 						if typeof(arg) == "Vector3" then
 							position = arg
@@ -19781,7 +19824,7 @@ then
 								v23 = tweenSpeed
 								n2 = 250
 								arg2.Speed = v(v23, n2)
-								return v3(arg, arg2)
+								return requestMove()
 							else
 								v = min
 								v23 = tweenSpeed
@@ -19794,11 +19837,11 @@ then
 							v23 = tweenSpeed
 							n2 = 250
 							arg2.Speed = v(v23, n2)
-							return v3(arg, arg2)
+							return requestMove()
 						end
 
 						arg2.Speed = v(v23, n2)
-						return v3(arg, arg2)
+						return requestMove()
 					end
 
 					HubCore.Approach = function(arg, arg2, arg3)
@@ -38692,7 +38735,304 @@ then
 							return nil, true
 						end
 
+						-- Level Farm uses a small deterministic state machine instead of
+						-- entering the legacy all-modes branch below.  Quest selection is
+						-- still delegated to the live quest table and fn43, while fn118
+						-- keeps the existing quest-remote handling and fn119 keeps the
+						-- existing combat/skill path.
+						local levelFarmState = {
+							step = "idle",
+							info = "",
+							lastLoggedAt = 0,
+							lastCharacter = nil,
+							lastTarget = nil,
+							lastQuest = nil,
+							lastMob = nil,
+							attackHeight = 17.3899994,
+							attackDistance = 4.66,
+						}
+
+						local function levelFarmLog(step, info)
+							step = tostring(step or "unknown")
+							info = tostring(info or "")
+							local now = os.clock()
+							if
+								levelFarmState.step == step
+								and levelFarmState.info == info
+								and now - levelFarmState.lastLoggedAt < 2
+							then
+								return
+							end
+							levelFarmState.step = step
+							levelFarmState.info = info
+							levelFarmState.lastLoggedAt = now
+							fn82("Level Farm: " .. step .. " " .. info)
+							log("[LevelFarm] " .. step .. " -> " .. info)
+						end
+
+						local function levelFarmBody()
+							local character = localPlayer and localPlayer.Character
+							local alive, humanoid, root = fn5(character)
+							if not alive or not character or not humanoid or not root then
+								return nil
+							end
+							local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+							if not humanoidRootPart or humanoid.Health <= 0 then
+								return nil
+							end
+							return character, humanoid, humanoidRootPart
+						end
+
+						local function levelFarmCurrentQuest()
+							local questData = data and data.QuestData
+							if type(questData) ~= "table" or type(questData.Info) ~= "table" then
+								return nil
+							end
+							return questData
+						end
+
+						local function levelFarmFallbackPlan(level)
+							if type(v) ~= "table" then
+								return nil
+							end
+							local team = localPlayer and localPlayer.Team
+							local best
+							for questName, questList in pairs(v) do
+								if WorldData.questGiverByQuest[questName] and type(questList) == "table" then
+									local teamBlocked =
+										questName == "BanditQuest1"
+										and team
+										and team.Name == "Marines"
+									or questName == "MarineQuest"
+										and team
+										and team.Name == "Pirates"
+									if not teamBlocked then
+										for questId, entry in pairs(questList) do
+											if
+												type(entry) == "table"
+												and type(entry.LevelReq) == "number"
+												and entry.LevelReq <= level
+												and type(entry.Task) == "table"
+												and next(entry.Task)
+											then
+												local mobName = next(entry.Task)
+												if
+													not best
+													or entry.LevelReq > best.Entry.LevelReq
+												then
+														best = {
+															InternalQuestName = questName,
+															QuestId = questId,
+															Mob = mobName,
+															Entry = entry,
+														}
+													end
+												end
+											end
+										end
+									end
+								end
+							return best
+						end
+
+						local function levelFarmPlan()
+							local currentQuest = levelFarmCurrentQuest()
+							local levelValue = localPlayer
+								and localPlayer:FindFirstChild("Data")
+								and localPlayer.Data:FindFirstChild("Level")
+								and tonumber(localPlayer.Data.Level.Value)
+								or 0
+							local ok, internalQuestName, questId, mobName = pcall(fn43, v, tbl26, v23)
+							local plan
+							if ok and type(internalQuestName) == "string" then
+								local questList = v[internalQuestName]
+								local entry = questList and questList[questId]
+								if not entry and questList and tonumber(questId) then
+									questId = tonumber(questId)
+									entry = questList[questId]
+								end
+								if entry and type(mobName) == "string" then
+									plan = {
+										InternalQuestName = internalQuestName,
+										QuestId = questId,
+										Mob = mobName,
+										Entry = entry,
+									}
+								end
+							end
+
+							if not plan then
+								plan = levelFarmFallbackPlan(levelValue)
+								if not ok then
+									levelFarmLog("quest-error", internalQuestName)
+								end
+							end
+
+							if currentQuest and currentQuest.InternalQuestName and currentQuest.Info then
+								local currentList = v[currentQuest.InternalQuestName]
+								local currentId
+								if currentList then
+									for id, entry in pairs(currentList) do
+										if type(entry) == "table" and entry.Name == currentQuest.Info.Name then
+											currentId = id
+											if not plan then
+												plan = {
+													InternalQuestName = currentQuest.InternalQuestName,
+													QuestId = id,
+													Mob = next(currentQuest.Info.Task or {}),
+													Entry = entry,
+												}
+											end
+											break
+										end
+									end
+								end
+								if plan
+									and plan.InternalQuestName == currentQuest.InternalQuestName
+									and plan.Entry
+									and plan.Entry.Name == currentQuest.Info.Name
+								then
+									local activeMob = next(currentQuest.Info.Task or {})
+									if type(activeMob) == "string" then
+										plan.Mob = activeMob
+									end
+								end
+							end
+							return plan, currentQuest
+						end
+
+						local function levelFarmTarget(mobName, root)
+							if type(mobName) ~= "string" or not root then
+								return nil
+							end
+							local ok, candidates = pcall(fn44, mobName, root.Position)
+							if not ok then
+								levelFarmLog("scan-error", candidates)
+								return nil
+							end
+							for _, candidate in ipairs(candidates or {}) do
+								local alive, humanoid, targetRoot = fn5(candidate)
+								local enemies = v4:FindFirstChild("Enemies")
+								if alive and humanoid and targetRoot and enemies and candidate:IsDescendantOf(enemies) then
+									return candidate, targetRoot
+								end
+							end
+							return nil
+						end
+
+						local function fnLevelFarmTick()
+							local character, humanoid, root = levelFarmBody()
+							if not character then
+								levelFarmLog("wait", "character")
+								return
+							end
+							if levelFarmState.lastCharacter ~= character then
+								levelFarmState.lastCharacter = character
+								levelFarmState.lastTarget = nil
+								levelFarmLog("respawn", character.Name)
+							end
+
+							local plan, currentQuest = levelFarmPlan()
+							if not plan or type(plan.InternalQuestName) ~= "string" or type(plan.Mob) ~= "string" then
+								levelFarmLog("wait", "quest-data")
+								return
+							end
+							local questId = plan.QuestId
+							if not questId then
+								levelFarmLog("wait", plan.InternalQuestName .. " missing quest id")
+								return
+							end
+							local currentMatches =
+								currentQuest
+								and currentQuest.InternalQuestName == plan.InternalQuestName
+								and plan.Entry
+								and currentQuest.Info.Name == plan.Entry.Name
+							if not currentMatches then
+								local currentKey
+								if currentQuest and currentQuest.InternalQuestName and currentQuest.Info.Name then
+									currentKey = currentQuest.InternalQuestName .. "|" .. currentQuest.Info.Name
+								end
+								local handled
+								local ok, result = pcall(
+									fn118,
+									currentQuest,
+									currentKey,
+									plan.InternalQuestName,
+									questId,
+									plan.Mob
+								)
+								if not ok then
+									levelFarmLog("quest-error", result)
+									return
+								end
+								handled = result
+								if handled then
+									levelFarmLog("quest", plan.InternalQuestName .. "#" .. tostring(questId))
+									return
+								end
+							end
+
+							local target, targetRoot = levelFarmTarget(plan.Mob, root)
+							if not target or not targetRoot then
+								if levelFarmState.lastMob ~= plan.Mob then
+									levelFarmState.lastMob = plan.Mob
+									levelFarmLog("search", plan.Mob)
+								end
+								local ok, result = pcall(fn119, plan.Mob, plan.InternalQuestName, root)
+								if not ok then
+									levelFarmLog("combat-error", result)
+								end
+								return
+							end
+
+							levelFarmState.lastMob = plan.Mob
+							if levelFarmState.lastQuest ~= plan.InternalQuestName .. "#" .. tostring(questId) then
+								levelFarmState.lastQuest = plan.InternalQuestName .. "#" .. tostring(questId)
+								levelFarmLog("quest-active", levelFarmState.lastQuest)
+							end
+							if levelFarmState.lastTarget ~= target then
+								levelFarmState.lastTarget = target
+								levelFarmLog("target", target.Name)
+							end
+
+							local ok, result = xpcall(function()
+								return fn119(plan.Mob, plan.InternalQuestName, root)
+							end, HubCore.Trace)
+							if not ok then
+								levelFarmLog("combat-error", result)
+								return
+							end
+							local stillAlive, _, refreshedTargetRoot = fn5(target)
+							if not stillAlive or not refreshedTargetRoot then
+								levelFarmState.lastTarget = nil
+								return
+							end
+							targetRoot = refreshedTargetRoot
+
+							local flatLook = targetRoot.CFrame.LookVector * Vector3.new(1, 0, 1)
+							local direction = flatLook.Magnitude > 0.01 and flatLook.Unit or Vector3.new(0, 0, -1)
+							local attackPosition =
+								targetRoot.Position
+								+ Vector3.new(0, levelFarmState.attackHeight, 0)
+								+ direction * levelFarmState.attackDistance
+							if (root.Position - attackPosition).Magnitude > 8 then
+								local moveCallOk, moveHandle, moveError = pcall(
+									fn30,
+									attackPosition,
+									{ Height = 0, SmoothTime = 0 }
+								)
+								if not moveCallOk then
+									levelFarmLog("move-error", moveHandle)
+								elseif not moveHandle then
+									levelFarmLog("move-wait", moveError or "controller-unavailable")
+								end
+							end
+						end
+
 						local function fn121()
+							if str2 == "Level" and not tbl9.isOn and not flag2 and not flag3 and not v18 then
+								return fnLevelFarmTick()
+							end
 							local questData, str4, v28, str5
 
 							if tbl9.isOn then
@@ -50467,10 +50807,6 @@ then
 				end)
 
 				HubCore.SetFarm = function(arg)
-					if arg and os.clock() - (HubCore.FarmOffAt or -10000) < 900 then
-						return false
-					end
-
 					HubCore.FarmByCode = true
 					pcall(v7.Set, v7, arg)
 					HubCore.FarmByCode = false
